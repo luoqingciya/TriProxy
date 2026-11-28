@@ -4,26 +4,20 @@
   Part of TriProxy. See LICENSE and ADDITIONAL-TERMS.md.
 -->
 
-## 本次更新（v0.2.11）
+## 本次更新（v0.2.12-rc.1）
 
-**这一版围绕离线零阻塞冷启动、Linux Root 提权与 TUN 全局接管、订阅策略组与 FlClash 交互对齐以及前端性能进行了全面升级。**
+**这一版重点修复了退出应用时系统代理与 TUN 网卡未自动清理的问题，以及部分订阅配置在 `sing-box` / `mihomo` 下测速超时、出口检测失败和节点不可用的 DNS/URI 解析问题。**
 
-### TUN 全局路由、离线分流与内核兼容
+### 退出清理与 TUN 生命周期修复
 
-- **修复 TUN 全局转发与国内冷启动阻塞**：为 `sing-box` 补全 `route.auto_detect_interface` 与首条 `sniff` 规则，为 `mihomo` 在所有模式下保留 `GLOBAL` 组并补全 `sniffer`、`listen: 0.0.0.0:1053` 与 `tcp://any:53`；TUN 开启时默认升级 `DnsMode::Off` 为 `FakeIp`
-- **内置分流规则 100% 离线生效**：裸配置无订阅规则时内置丰富国内直连后缀与常见海外代理规则，不再在首次启动时自动拉取 GitHub 远程规则集，彻底消除国内直连超时阻塞；仅当显式配置 `GEOSITE` / 远程规则集时才生成远程声明（并启用 `experimental.cache_file`），同时移除 `sing-box 1.14` 弃用字段 `download_detour` 与 `independent_cache`
-- **高级 TUN 与热切换**：新增 `TUN 协议栈`（`mixed` / `gvisor` / `system`）、`严格路由 (strict-route)` 与 `IPv6 支持` 开关，并在支持控制器的核心启用 `PATCH /configs` 即时热切换代理模式
-- **订阅策略组优先**：完整解析 Clash 订阅 `proxy-groups` 及规则/规则集引用的目标策略组，无订阅规则时自动回退至软件内置分流规则
+- **退出应用自动关闭代理并销毁 `triproxy` 网卡**：将 `default_close_to_tray` 默认调整为 `false`，避免关闭窗口后残留在后台进程；在 Linux 以 `root` 身份且未连接用户桌面总线（`DBUS_SESSION_BUS_ADDRESS` 为空）时跳过安装不可见的系统托盘，确保关闭窗口直接触发完整退出
+- **信号与网卡兜底清理**：在桌面端新增 `SIGINT` / `SIGTERM` 信号监听并统一触发 `shutdown` 流程，退出及核心停止时无条件还原系统代理并清理残留的 `triproxy` 虚拟网卡（`cleanup_tun_interface()`）
 
-### Linux Root 启动与权限无感集成
+### 订阅 DNS 解析与 Hysteria2 兼容修复
 
-- **启动自动提权**：Linux 图形界面启动时自动通过 `pkexec` 弹窗提权以 `root` 运行（取消授权可优雅回退普通用户），并自动放行本地 X11/XWayland 访问；虚拟网卡统一固定命名为 `triproxy`
-- **保留原用户数据与桌面代理**：以 `root` 身份运行时继续读写原桌面用户的配置目录，并通过 `runuser` 注入原用户桌面会话操作 `gsettings` 系统代理
-
-### 对齐 FlClash 的体验与性能提升
-
-- **规则页与节点分组**：新增「规则」页面支持查看规则来源、规则集、策略组及搜索筛选；「节点」页支持策略组标签切换、紧凑列表/网格视图与「隐藏超时」过滤
-- **托盘、仪表盘与交互效率**：托盘菜单新增「规则 / 全局 / 直连」模式切换、系统代理与 TUN 开关；仪表盘新增「出口 IP 检测」、Root 权限标识与累计流量统计；支持自定义测速 URL（`probe_url`）、侧边栏快速连接、设置页即改即保存、`Ctrl/⌘+1..7` 快捷键以及长列表虚拟滚动（并支持预发布版本号的 RPM 打包）
+- **修复 `sing-box` 非 TUN 模式 DNS 超时**：仅在启用 TUN 时生成 `route.auto_detect_interface`，避免无 TUN 场景下 Linux `systemd-resolved` 等本地 DNS 路由异常导致 `context deadline exceeded`
+- **避免代理服务器域名被 FakeIP/UDP:53 劫持**：将 `local-dns` 切换为直连 IP DoH（`https://1.12.12.12/dns-query`），并在 `dns.rules` 首位优先将代理服务器域名定向至 `local-dns`，同时为 FakeIP 模式启用 `experimental.cache_file`（`store_fakeip: true`）
+- **Mihomo DoH 与 Hysteria2 URI 参数兼容**：为 Mihomo `default-nameserver` 与 `proxy-server-nameserver` 补充 `1.12.12.12` / `223.5.5.5` DoH 解析器；兼容 Hysteria2 订阅 URI 中的 `allowInsecure`、`skip-cert-verify` 与 `obfs_password` 参数别名
 
 ### v0.2.0 起的功能
 
