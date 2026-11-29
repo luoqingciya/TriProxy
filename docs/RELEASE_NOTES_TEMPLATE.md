@@ -4,26 +4,25 @@
   Part of TriProxy. See LICENSE and ADDITIONAL-TERMS.md.
 -->
 
-## 本次更新（v0.2.11）
+## 本次更新（v0.2.12-rc.3）
 
-**这一版围绕离线零阻塞冷启动、Linux Root 提权与 TUN 全局接管、订阅策略组与 FlClash 交互对齐以及前端性能进行了全面升级。**
+**这一版紧急修复了 Linux Wayland/GTK 下的窗口无限放大恶性 Bug，并涵盖退出/TUN 复位、系统代理共存、Linux Root 托盘驻留、统一真实延迟、WebView 内存统计与全界面现代化卡片重构。**
 
-### TUN 全局路由、离线分流与内核兼容
+### 紧急修复与窗口体验
 
-- **修复 TUN 全局转发与国内冷启动阻塞**：为 `sing-box` 补全 `route.auto_detect_interface` 与首条 `sniff` 规则，为 `mihomo` 在所有模式下保留 `GLOBAL` 组并补全 `sniffer`、`listen: 0.0.0.0:1053` 与 `tcp://any:53`；TUN 开启时默认升级 `DnsMode::Off` 为 `FakeIp`
-- **内置分流规则 100% 离线生效**：裸配置无订阅规则时内置丰富国内直连后缀与常见海外代理规则，不再在首次启动时自动拉取 GitHub 远程规则集，彻底消除国内直连超时阻塞；仅当显式配置 `GEOSITE` / 远程规则集时才生成远程声明（并启用 `experimental.cache_file`），同时移除 `sing-box 1.14` 弃用字段 `download_detour` 与 `independent_cache`
-- **高级 TUN 与热切换**：新增 `TUN 协议栈`（`mixed` / `gvisor` / `system`）、`严格路由 (strict-route)` 与 `IPv6 支持` 开关，并在支持控制器的核心启用 `PATCH /configs` 即时热切换代理模式
-- **订阅策略组优先**：完整解析 Clash 订阅 `proxy-groups` 及规则/规则集引用的目标策略组，无订阅规则时自动回退至软件内置分流规则
+- **修复 Linux 窗口启动后无限放大**：移除 Linux `WindowEvent::Resized` 中的 `set_size` 循环调用，改用原生 GTK `set_geometry_hints(MIN_SIZE | ASPECT)` 约束最小尺寸与 `16:10` 比例；同时加固 Windows / macOS 的比例锁定与显示器边界限制
+- **全屏与默认尺寸防挤压适配**：默认窗口为 `1200×750`（最小 `960×600`），移除设置页宽度限制以完整适配全屏窗口；采用卡片式 Bento 布局与平滑过渡动画重构全部界面，并将设置整理为 5 大分类
 
-### Linux Root 启动与权限无感集成
+### 退出清理、TUN 复位与 Linux Root 托盘
 
-- **启动自动提权**：Linux 图形界面启动时自动通过 `pkexec` 弹窗提权以 `root` 运行（取消授权可优雅回退普通用户），并自动放行本地 X11/XWayland 访问；虚拟网卡统一固定命名为 `triproxy`
-- **保留原用户数据与桌面代理**：以 `root` 身份运行时继续读写原桌面用户的配置目录，并通过 `runuser` 注入原用户桌面会话操作 `gsettings` 系统代理
+- **退出自动清理与 TUN 开关复位**：退出应用及非自动连接启动恢复时自动清理系统代理、销毁 `triproxy` 虚拟网卡并将 `TUN 模式` 开关复位为关闭；开启 TUN 时不再自动关闭系统代理，支持二者独立共存
+- **Linux Root 下关闭窗口驻留托盘**：提权启动时自动以原桌面用户身份拉起无窗口 `--tray-helper` 托盘进程并同步菜单，使开启「关闭窗口时驻留托盘」后关闭主界面可正常隐藏到系统托盘
+- **订阅 DNS 与协议解析修复**：修复 `sing-box` 非 TUN 模式 DNS 超时与 FakeIP 环路劫持，补充 Mihomo DoH 解析器，兼容 Hysteria2 订阅 URI 参数别名
 
-### 对齐 FlClash 的体验与性能提升
+### 延迟测速与 WebView 内存统计
 
-- **规则页与节点分组**：新增「规则」页面支持查看规则来源、规则集、策略组及搜索筛选；「节点」页支持策略组标签切换、紧凑列表/网格视图与「隐藏超时」过滤
-- **托盘、仪表盘与交互效率**：托盘菜单新增「规则 / 全局 / 直连」模式切换、系统代理与 TUN 开关；仪表盘新增「出口 IP 检测」、Root 权限标识与累计流量统计；支持自定义测速 URL（`probe_url`）、侧边栏快速连接、设置页即改即保存、`Ctrl/⌘+1..7` 快捷键以及长列表虚拟滚动（并支持预发布版本号的 RPM 打包）
+- **真实延迟防虚高 & 修复 TCP 延迟显示 `0 ms`**：Mihomo 启用 `unified-delay` 与 `tcp-concurrent`，`sing-box` 与当前节点延迟采用预热复用探测（并发下调至 6）；TCP 测速自动过滤 `198.18.0.0/15` FakeIP 并直连 DoH 兜底解析、Linux 下绑定物理网卡绕开 TUN，有效连接至少显示 `1 ms`
+- **完整应用内存统计**：新增进程树统计，同时展示 **主进程（Rust）**、**WebView 子进程** 与 **应用总内存（含 WebView）**
 
 ### v0.2.0 起的功能
 
