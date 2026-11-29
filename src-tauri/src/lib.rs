@@ -59,7 +59,11 @@ pub struct AppState {
     pub window_visible: tokio::sync::watch::Sender<bool>,
     pub traffic_wake: Arc<tokio::sync::Notify>,
     pub compiled_with_rules: AtomicBool,
+    #[cfg(not(target_os = "linux"))]
     pub last_window_size: std::sync::Mutex<Option<(u32, u32)>>,
+    #[cfg(not(target_os = "linux"))]
+    pub pending_aspect_size: std::sync::Mutex<Option<(u32, u32)>>,
+    #[cfg(not(target_os = "linux"))]
     pub enforcing_aspect: AtomicBool,
 }
 
@@ -159,7 +163,11 @@ pub fn run() {
             window_visible: window_visible_tx,
             traffic_wake: traffic_wake.clone(),
             compiled_with_rules: AtomicBool::new(false),
+            #[cfg(not(target_os = "linux"))]
             last_window_size: std::sync::Mutex::new(None),
+            #[cfg(not(target_os = "linux"))]
+            pending_aspect_size: std::sync::Mutex::new(None),
+            #[cfg(not(target_os = "linux"))]
             enforcing_aspect: AtomicBool::new(false),
         })
         .setup(move |app| {
@@ -206,6 +214,21 @@ pub fn run() {
             // therefore non-fatal: the app simply behaves like a normal window.
             if let Err(error) = tray::install(app) {
                 tracing::error!(%error, "could not create the tray icon");
+            }
+
+            #[cfg(target_os = "linux")]
+            if let Some(main_win) = app.get_webview_window("main") {
+                apply_linux_aspect_ratio(&main_win);
+                let delayed_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    let dispatch_handle = delayed_handle.clone();
+                    let _ = delayed_handle.run_on_main_thread(move || {
+                        if let Some(win) = dispatch_handle.get_webview_window("main") {
+                            apply_linux_aspect_ratio(&win);
+                        }
+                    });
+                });
             }
 
             // Ensure SIGINT / SIGTERM also stop running cores, restore system proxy,
@@ -323,6 +346,7 @@ pub fn run() {
                         .state::<AppState>()
                         .set_window_visible(true);
                 }
+                #[cfg(not(target_os = "linux"))]
                 tauri::WindowEvent::Resized(size) => {
                     enforce_window_aspect(window, *size);
                 }
@@ -584,14 +608,42 @@ async fn wait_for_termination_signal() {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn apply_linux_aspect_ratio(window: &tauri::WebviewWindow) {
+    use gtk::gdk;
+    use gtk::traits::GtkWindowExt;
+
+    if let Ok(gtk_win) = window.gtk_window() {
+        let geometry = gdk::Geometry::new(
+            MIN_LOGICAL_WIDTH as i32,
+            MIN_LOGICAL_HEIGHT as i32,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            WINDOW_ASPECT_RATIO,
+            WINDOW_ASPECT_RATIO,
+            gdk::Gravity::Center,
+        );
+        let mask = gdk::WindowHints::MIN_SIZE | gdk::WindowHints::ASPECT;
+        let none: Option<&gtk::Window> = None;
+        gtk_win.set_geometry_hints(none, Some(&geometry), mask);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 struct AspectGuard<'a>(&'a AtomicBool);
 
+#[cfg(not(target_os = "linux"))]
 impl Drop for AspectGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn enforce_window_aspect(window: &tauri::Window, size: tauri::PhysicalSize<u32>) {
     use tauri::Manager;
 
@@ -608,26 +660,48 @@ fn enforce_window_aspect(window: &tauri::Window, size: tauri::PhysicalSize<u32>)
     }
     let _guard = AspectGuard(&state.enforcing_aspect);
 
-    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-    let min_w = (MIN_LOGICAL_WIDTH * scale).round() as u32;
-    let min_h = (MIN_LOGICAL_HEIGHT * scale).round() as u32;
-    let expected_h = ((size.width as f64) / WINDOW_ASPECT_RATIO).round() as u32;
-
-    if (size.height as i64 - expected_h as i64).abs() <= 2
-        && size.width >= min_w
-        && size.height >= min_h
-    {
+    let matched_pending = state
+        .pending_aspect_size
+        .lock()
+        .ok()
+        .and_then(|mut guard| {
+            if let Some((pw, ph)) = *guard {
+                *guard = None;
+                if size.width.abs_diff(pw) <= 4 && size.height.abs_diff(ph) <= 4 {
+                    return Some(true);
+                }
+            }
+            None
+        })
+        .unwrap_or(false);
+    if matched_pending {
         if let Ok(mut guard) = state.last_window_size.lock() {
             *guard = Some((size.width, size.height));
         }
         return;
     }
 
-    let prev = state.last_window_size.lock().ok().and_then(|guard| *guard);
-    let width_driven = match prev {
-        None => true,
-        Some((pw, ph)) => size.width.abs_diff(pw) >= size.height.abs_diff(ph),
+    let Some(prev) = state.last_window_size.lock().ok().and_then(|guard| *guard) else {
+        if let Ok(mut guard) = state.last_window_size.lock() {
+            *guard = Some((size.width, size.height));
+        }
+        return;
     };
+
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let min_w = (MIN_LOGICAL_WIDTH * scale).round() as u32;
+    let min_h = (MIN_LOGICAL_HEIGHT * scale).round() as u32;
+    let expected_h = ((size.width as f64) / WINDOW_ASPECT_RATIO).round() as u32;
+
+    if size.height.abs_diff(expected_h) <= 4 && size.width >= min_w && size.height >= min_h {
+        if let Ok(mut guard) = state.last_window_size.lock() {
+            *guard = Some((size.width, size.height));
+        }
+        return;
+    }
+
+    let (pw, ph) = prev;
+    let width_driven = size.width.abs_diff(pw) >= size.height.abs_diff(ph);
 
     let (mut next_w, mut next_h) = if width_driven {
         let w = size.width.max(min_w);
@@ -648,10 +722,27 @@ fn enforce_window_aspect(window: &tauri::Window, size: tauri::PhysicalSize<u32>)
         next_w = ((next_h as f64) * WINDOW_ASPECT_RATIO).round() as u32;
     }
 
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let m_size = monitor.size();
+        if m_size.width > min_w && m_size.height > min_h {
+            if next_w > m_size.width {
+                next_w = m_size.width;
+                next_h = ((next_w as f64) / WINDOW_ASPECT_RATIO).round() as u32;
+            }
+            if next_h > m_size.height {
+                next_h = m_size.height;
+                next_w = ((next_h as f64) * WINDOW_ASPECT_RATIO).round() as u32;
+            }
+        }
+    }
+
     if let Ok(mut guard) = state.last_window_size.lock() {
         *guard = Some((next_w, next_h));
     }
     if next_w != size.width || next_h != size.height {
+        if let Ok(mut guard) = state.pending_aspect_size.lock() {
+            *guard = Some((next_w, next_h));
+        }
         let _ = window.set_size(tauri::PhysicalSize::new(next_w, next_h));
     }
 }
