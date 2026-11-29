@@ -4863,6 +4863,7 @@ dependencies = [
 name = "triproxy-app"
 version = "0.2.11"
 dependencies = [
+ "gtk",
  "serde",
  "serde_json",
  "tauri",
