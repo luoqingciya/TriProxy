@@ -105,15 +105,7 @@ async fn ensure_tun_ready(state: &AppState, kind: Option<CoreKind>) -> CmdResult
 }
 
 async fn apply_network_proxy_state(state: &AppState, settings: &AppSettings) {
-    if settings.tun {
-        let layout = state.manager.layout().clone();
-        if blocking(move || SystemProxyManager::new(&layout).disable().map_err(err))
-            .await
-            .is_ok()
-        {
-            state.set_cached_system_proxy(None);
-        }
-    } else if settings.system_proxy {
+    if settings.system_proxy || state.cached_system_proxy().is_some() {
         if let Some(port) = state.manager.persisted_http_proxy_port() {
             let layout = state.manager.layout().clone();
             match blocking(move || {
@@ -872,12 +864,14 @@ pub async fn test_proxy_delay(
     })?;
 
     let probe_url = probe_url_for(&state.cached_settings());
-    Ok(triproxy_core::measure_proxy_delay_streaming(
+    let warm_retry = state.manager.persisted_active().await == Some(CoreKind::SingBox);
+    Ok(triproxy_core::measure_proxy_delay_streaming_opts(
         &client,
         &profile.nodes,
         &probe_url,
         timeout_secs.max(1) * 1000,
-        12,
+        6,
+        warm_retry,
         move |sample| {
             let _ = app.emit(crate::LATENCY_SAMPLE_EVENT, sample);
         },
@@ -887,6 +881,27 @@ pub async fn test_proxy_delay(
 
 #[tauri::command]
 pub async fn active_delay(state: State<'_, AppState>) -> CmdResult<triproxy_core::ActiveDelay> {
+    let settings = state.cached_settings();
+    let probe_url = probe_url_for(&settings);
+
+    if state.manager.has_running_core().await
+        && settings.rule_mode != triproxy_core::RuleMode::Direct
+    {
+        if let Some(http_port) = state.manager.persisted_http_proxy_port() {
+            let node_name = match controller_client(&state).await {
+                Ok(client) if client.version().await.is_ok() => client
+                    .selected_proxy(triproxy_core::PROXY_GROUP)
+                    .await
+                    .ok()
+                    .flatten(),
+                _ => None,
+            };
+            return Ok(
+                triproxy_core::active_delay_unified(http_port, node_name, &probe_url, 3000).await,
+            );
+        }
+    }
+
     let client = match controller_client(&state).await {
         Ok(client) => client,
         Err(error) => {
@@ -910,7 +925,6 @@ pub async fn active_delay(state: State<'_, AppState>) -> CmdResult<triproxy_core
         });
     }
 
-    let probe_url = probe_url_for(&state.cached_settings());
     Ok(triproxy_core::active_delay(&client, triproxy_core::PROXY_GROUP, &probe_url, 3000).await)
 }
 
@@ -1054,6 +1068,7 @@ pub async fn authorize_tun(
         blocking(move || to_save.save(&layout).map_err(err)).await?;
         state.set_cached_settings(settings);
         blocking(|| triproxy_core::relaunch_elevated().map_err(err)).await?;
+        crate::PRESERVE_TUN_ON_EXIT.store(true, Ordering::SeqCst);
         let exit_app = app.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -1175,13 +1190,25 @@ pub async fn test_node_delay(
 
     if let Ok(client) = controller_client(&state).await {
         if client.version().await.is_ok() {
-            let result = client.proxy_delay(&node.name, &probe_url, timeout_ms).await;
+            let active = state.manager.persisted_active().await;
+            let mut result = client.proxy_delay(&node.name, &probe_url, timeout_ms).await;
+            if active == Some(CoreKind::SingBox) {
+                if let Ok(first_ms) = result {
+                    if first_ms < timeout_ms / 2 {
+                        if let Ok(second_ms) =
+                            client.proxy_delay(&node.name, &probe_url, timeout_ms).await
+                        {
+                            result = Ok(first_ms.min(second_ms).max(1));
+                        }
+                    }
+                }
+            }
             return Ok(triproxy_core::LatencySample {
                 node_id: node.id.clone(),
                 name: node.name.clone(),
                 endpoint: format!("{}:{}", node.server, node.port),
                 kind: triproxy_core::LatencyKind::Http,
-                latency_ms: result.as_ref().ok().copied(),
+                latency_ms: result.as_ref().ok().copied().map(|ms| ms.max(1)),
                 error: result.err().map(|e| e.to_string()),
                 measured_at_ms: triproxy_core::logging::now_ms(),
             });
@@ -1226,6 +1253,14 @@ pub async fn set_system_proxy(
     })
     .await?;
     state.set_cached_system_proxy(applied.clone());
+    let mut next_settings = state.cached_settings();
+    if next_settings.system_proxy != enabled {
+        next_settings.system_proxy = enabled;
+        let to_save = next_settings.clone();
+        let save_layout = state.manager.layout().clone();
+        blocking(move || to_save.save(&save_layout).map_err(err)).await?;
+        state.set_cached_settings(next_settings);
+    }
     sync_tray(&app).await;
     Ok(applied)
 }

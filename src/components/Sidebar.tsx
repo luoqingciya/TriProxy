@@ -68,28 +68,21 @@ export function Sidebar() {
   }
 
   return (
-    <aside className="flex w-[212px] shrink-0 flex-col border-r border-line bg-panel/60">
-      <div className="flex items-center gap-2.5 px-4 py-5">
-        {/*
-          The real application icon, imported from the shell's icon set rather
-          than copied into `src/`: two copies of a logo drift apart the first
-          time one of them is regenerated, and a sidebar showing last year's
-          logo next to a taskbar showing this year's is exactly the kind of
-          detail nobody reports and everybody notices.
-        */}
+    <aside className="flex w-[216px] shrink-0 flex-col border-r border-line bg-panel/75 backdrop-blur-md">
+      <div className="flex items-center gap-3 px-4 py-5">
         <img
           src={appIcon}
           alt=""
           aria-hidden
-          className="h-7 w-7 shrink-0 rounded-[7px] object-cover ring-1 ring-white/10"
+          className="h-8 w-8 shrink-0 rounded-xl object-cover shadow-sm ring-1 ring-white/10"
         />
-        <div className="leading-tight">
-          <div className="text-[14px] font-semibold text-fg">TriProxy</div>
-          <div className="text-[11px] text-faint">三核代理客户端</div>
+        <div className="min-w-0 leading-tight">
+          <div className="text-[14.5px] font-semibold tracking-tight text-fg">TriProxy</div>
+          <div className="text-[11px] text-faint">三核现代代理客户端</div>
         </div>
       </div>
 
-      <nav className="flex flex-col gap-0.5 px-2">
+      <nav className="flex flex-1 flex-col gap-1 px-2.5">
         {NAV.map(({ page: target, label, icon: Icon }, index) => {
           const active = page === target
           const count = target === 'proxies' ? nodeCount : target === 'profiles' ? profileCount : 0
@@ -98,23 +91,35 @@ export function Sidebar() {
               key={target}
               onClick={() => setPage(target)}
               title={`${label} (Ctrl/⌘+${index + 1})`}
-              className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors ${
+              className={`group flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13.5px] transition-all duration-150 ${
                 active
-                  ? 'bg-panel-hover font-medium text-fg'
+                  ? 'bg-accent-soft font-medium text-accent shadow-xs ring-1 ring-accent/20'
                   : 'text-muted hover:bg-panel-hover hover:text-fg'
               }`}
             >
-              <Icon size={16} strokeWidth={1.9} className={active ? 'text-accent' : ''} />
-              <span className="flex-1 text-left">{label}</span>
+              <Icon
+                size={16}
+                strokeWidth={active ? 2.2 : 1.9}
+                className={`shrink-0 transition-transform duration-150 group-hover:scale-105 ${
+                  active ? 'text-accent' : 'text-muted group-hover:text-fg'
+                }`}
+              />
+              <span className="flex-1 truncate text-left">{label}</span>
               {count > 0 && (
-                <span className="text-[11px] text-faint tabular">{count}</span>
+                <span
+                  className={`rounded-md px-1.5 py-0.5 text-[11px] tabular ${
+                    active ? 'bg-panel/80 text-accent' : 'bg-panel-2 text-faint'
+                  }`}
+                >
+                  {count}
+                </span>
               )}
             </button>
           )
         })}
       </nav>
 
-      <div className="mt-auto border-t border-line p-3">
+      <div className="p-3">
         <button
           type="button"
           disabled={busy}
@@ -126,14 +131,18 @@ export function Sidebar() {
                 ? '点击快速连接'
                 : '前往配置页导入订阅'
           }
-          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-panel-hover disabled:opacity-50"
+          className={`flex w-full items-center gap-2.5 rounded-xl border p-2.5 text-left transition-all duration-150 disabled:opacity-50 ${
+            running
+              ? 'border-success/30 bg-success-soft hover:brightness-105'
+              : 'border-line bg-panel-2/80 hover:border-line-strong hover:bg-panel-hover'
+          }`}
         >
           <StateDot state={running ? 'running' : 'stopped'} />
-          <div className="min-w-0 leading-tight">
-            <div className="truncate text-[12.5px] text-fg">
+          <div className="min-w-0 flex-1 leading-tight">
+            <div className="truncate text-[12.5px] font-medium text-fg">
               {running ? CORE_LABEL[activeCore] : '未连接'}
             </div>
-            <div className="truncate text-[11px] text-faint">
+            <div className="mt-0.5 truncate text-[11px] text-faint tabular">
               {busy
                 ? '处理中…'
                 : running
@@ -159,14 +168,16 @@ export function PageHeader({
   actions?: React.ReactNode
 }) {
   return (
-    <header className="mb-6 flex items-end justify-between gap-4">
-      <div>
-        <h1 className="text-[20px] font-semibold tracking-tight text-fg">{title}</h1>
+    <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
+      <div className="min-w-0">
+        <h1 className="text-[21px] font-semibold tracking-tight text-fg">{title}</h1>
         {description && (
           <p className="mt-1 text-[13px] text-muted">{description}</p>
         )}
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {actions && (
+        <div className="flex flex-wrap items-center gap-2">{actions}</div>
+      )}
     </header>
   )
 }

@@ -106,12 +106,12 @@ pub struct ManagerStatus {
     pub active_core: Option<CoreKind>,
     pub exclusive: bool,
     pub data_dir: PathBuf,
-    /// Resident memory of the process hosting the manager, in bytes.
-    ///
-    /// For the CLI that is the CLI itself; for the desktop shell it is the Rust
-    /// side, which excludes the WebView's own processes. Naming it "self"
-    /// rather than "app" keeps the number from being read as the whole window.
+    /// Total resident memory of the app host process plus its WebView descendants, in bytes.
     pub process_memory_bytes: Option<u64>,
+    /// Resident memory of the Rust app host process itself, in bytes.
+    pub app_memory_bytes: Option<u64>,
+    /// Sum of resident memory of WebView/UI helper descendant processes, in bytes.
+    pub webview_memory_bytes: Option<u64>,
     pub cores: Vec<CoreReport>,
 }
 
@@ -436,23 +436,26 @@ impl CoreManager {
 
         let collected = futures_util::future::join_all(checks).await;
         let mut active = None;
-        let mut pids = Vec::with_capacity(1 + collected.len());
-        pids.push(std::process::id());
+        let mut core_pids = Vec::with_capacity(collected.len());
 
         for (kind, _, health) in &collected {
             if health.state.is_running() {
                 active = Some(*kind);
             }
             if let Some(pid) = health.pid {
-                pids.push(pid);
+                core_pids.push(pid);
             }
         }
 
-        let memory_map =
-            tokio::task::spawn_blocking(move || crate::memory::resident_bytes_batch(&pids))
-                .await
-                .unwrap_or_default();
-        let process_memory_bytes = memory_map.get(&std::process::id()).copied();
+        let memory_sample = tokio::task::spawn_blocking(move || {
+            crate::memory::sample_memory_tree(std::process::id(), &core_pids)
+        })
+        .await
+        .unwrap_or_default();
+        let app_memory_bytes = memory_sample.main_bytes;
+        let webview_memory_bytes = memory_sample.webview_bytes;
+        let process_memory_bytes =
+            app_memory_bytes.map(|main| main.saturating_add(webview_memory_bytes.unwrap_or(0)));
 
         let cores = collected
             .into_iter()
@@ -468,7 +471,9 @@ impl CoreManager {
                 listen_port: health.listen_port,
                 listening: health.listening,
                 latency_ms: health.latency_ms,
-                memory_bytes: health.pid.and_then(|pid| memory_map.get(&pid).copied()),
+                memory_bytes: health
+                    .pid
+                    .and_then(|pid| memory_sample.extra_bytes.get(&pid).copied()),
                 last_error: health.last_error,
             })
             .collect();
@@ -478,6 +483,8 @@ impl CoreManager {
             exclusive: true,
             data_dir: self.layout.root().to_path_buf(),
             process_memory_bytes,
+            app_memory_bytes,
+            webview_memory_bytes,
             cores,
         }
     }

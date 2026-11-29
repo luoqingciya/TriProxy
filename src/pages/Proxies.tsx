@@ -93,7 +93,6 @@ export function Proxies() {
   const favorites = activeProfile?.favorites ?? EMPTY_FAVORITES
   const favoriteSet = useMemo(() => new Set(favorites), [favorites])
   const deferredQuery = useDeferredValue(query)
-  // No stored pick means the compiled config defaults to the automatic group.
   const autoSelected = selectedNodeId === null && nodes.length > 0
 
   const protocols = useMemo(() => {
@@ -159,7 +158,7 @@ export function Proxies() {
   const showCustomGroup = Boolean(activeGroupObj && activeGroupObj.name !== 'PROXY')
 
   return (
-    <div>
+    <div className="mx-auto w-full max-w-[1480px] space-y-4">
       <PageHeader
         title="节点"
         description={
@@ -180,7 +179,7 @@ export function Proxies() {
             <Button
               onClick={() => testLatency()}
               disabled={testing || nodes.length === 0}
-              title="TCP 握手：只说明端点可达"
+              title="TCP 握手探测（绕过 TUN 直连测量真实链路时间）"
             >
               <Activity size={15} strokeWidth={2.2} />
               TCP 延迟
@@ -189,7 +188,7 @@ export function Proxies() {
               variant="primary"
               onClick={() => testProxyDelay()}
               disabled={testing || nodes.length === 0}
-              title="由核心通过节点发起请求：能证明代理真的可用"
+              title="由核心通过节点发起真实 HTTP 延迟测速"
             >
               <Activity size={15} strokeWidth={2.2} />
               {testing
@@ -202,101 +201,108 @@ export function Proxies() {
         }
       />
 
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[200px] flex-1">
-          <Search
-            size={15}
-            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint"
-          />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape' && query) setQuery('')
-            }}
-            placeholder="搜索节点名称或地址"
-            className="w-full rounded-lg border border-line bg-panel py-2 pr-8 pl-9 text-[13px] text-fg outline-none placeholder:text-faint focus:border-line-strong"
-          />
-          {query && (
+      <Card className="p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[200px] flex-1">
+            <Search
+              size={15}
+              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint"
+            />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && query) setQuery('')
+              }}
+              placeholder="搜索节点名称或服务器地址"
+              className="w-full rounded-xl border border-line bg-panel-2 py-2 pr-8 pl-9 text-[13px] text-fg outline-none placeholder:text-faint focus:border-accent"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="清空搜索"
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 text-faint hover:text-fg"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-line bg-panel-2 p-1">
+            <FilterChip
+              active={protocol === 'all'}
+              onClick={() => setProtocol('all')}
+              label="全部"
+            />
+            {protocols.map((entry) => (
+              <FilterChip
+                key={entry}
+                active={protocol === entry}
+                onClick={() => setProtocol(entry)}
+                label={PROTOCOL_LABEL[entry]}
+              />
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1 rounded-xl border border-line bg-panel-2 p-1">
+            <FilterChip
+              active={sortBy === 'name'}
+              onClick={() => setSortBy('name')}
+              label="按名称"
+            />
+            <FilterChip
+              active={sortBy === 'latency'}
+              onClick={() => setSortBy('latency')}
+              label="按延迟"
+            />
+            <FilterChip
+              active={sortBy === 'favorite'}
+              onClick={() => setSortBy('favorite')}
+              label="收藏优先"
+            />
+          </div>
+
+          <div className="flex items-center gap-1 rounded-xl border border-line bg-panel-2 p-1">
+            <FilterChip
+              active={onlyFavorites}
+              onClick={() => setOnlyFavorites((value) => !value)}
+              label={`收藏 ${favorites.length}`}
+            />
+            <FilterChip
+              active={hideTimeout}
+              onClick={() => setHideTimeout((value) => !value)}
+              label="隐藏超时"
+            />
+          </div>
+
+          <div className="flex items-center gap-1 rounded-xl border border-line bg-panel-2 p-1">
             <button
               type="button"
-              onClick={() => setQuery('')}
-              aria-label="清空搜索"
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 text-faint hover:text-fg"
+              onClick={() => changeViewMode('grid')}
+              title="卡片网格视图"
+              className={`rounded-lg p-1.5 transition-colors ${
+                viewMode === 'grid' ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg'
+              }`}
             >
-              <X size={13} />
+              <LayoutGrid size={14} />
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => changeViewMode('list')}
+              title="紧凑列表视图"
+              className={`rounded-lg p-1.5 transition-colors ${
+                viewMode === 'list' ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg'
+              }`}
+            >
+              <List size={14} />
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-1 rounded-lg border border-line bg-panel p-1">
-          <FilterChip
-            active={protocol === 'all'}
-            onClick={() => setProtocol('all')}
-            label="全部"
-          />
-          {protocols.map((entry) => (
-            <FilterChip
-              key={entry}
-              active={protocol === entry}
-              onClick={() => setProtocol(entry)}
-              label={PROTOCOL_LABEL[entry]}
-            />
-          ))}
-        </div>
-        <div className="flex items-center gap-1 rounded-lg border border-line bg-panel p-1">
-          <FilterChip
-            active={sortBy === 'name'}
-            onClick={() => setSortBy('name')}
-            label="按名称"
-          />
-          <FilterChip
-            active={sortBy === 'latency'}
-            onClick={() => setSortBy('latency')}
-            label="按延迟"
-          />
-          <FilterChip
-            active={sortBy === 'favorite'}
-            onClick={() => setSortBy('favorite')}
-            label="收藏优先"
-          />
-        </div>
-        {/* Starring is only useful if you can then look at just those. */}
-        <FilterChip
-          active={onlyFavorites}
-          onClick={() => setOnlyFavorites((value) => !value)}
-          label={`收藏 ${favorites.length}`}
-        />
-        <FilterChip
-          active={hideTimeout}
-          onClick={() => setHideTimeout((value) => !value)}
-          label="隐藏超时"
-        />
-        <div className="flex items-center gap-1 rounded-lg border border-line bg-panel p-1">
-          <button
-            type="button"
-            onClick={() => changeViewMode('grid')}
-            title="卡片网格视图"
-            className={`rounded-md p-1 transition-colors ${
-              viewMode === 'grid' ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg'
-            }`}
-          >
-            <LayoutGrid size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={() => changeViewMode('list')}
-            title="紧凑列表视图"
-            className={`rounded-md p-1 transition-colors ${
-              viewMode === 'list' ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg'
-            }`}
-          >
-            <List size={14} />
-          </button>
-        </div>
-      </div>
+      </Card>
 
       {visibleGroups.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-1.5 rounded-xl border border-line bg-panel p-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-line bg-panel p-1.5 shadow-card">
           {visibleGroups.map((group) => {
             const active = activeGroupObj?.name === group.name
             const label =
@@ -306,9 +312,9 @@ export function Proxies() {
                 key={group.name}
                 type="button"
                 onClick={() => setSelectedGroup(group.name)}
-                className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-[12.5px] transition-colors ${
+                className={`flex items-center gap-2 rounded-xl px-3 py-1.5 text-[12.5px] transition-all ${
                   active
-                    ? 'bg-accent-soft font-medium text-accent'
+                    ? 'bg-accent-soft font-medium text-accent shadow-xs'
                     : 'text-muted hover:bg-panel-hover hover:text-fg'
                 }`}
               >
@@ -325,7 +331,7 @@ export function Proxies() {
       )}
 
       {showCustomGroup && activeGroupObj ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
           {activeGroupObj.all
             .filter((member) => {
               const needle = deferredQuery.trim().toLowerCase()
@@ -352,10 +358,10 @@ export function Proxies() {
                       void selectGroupProxy(activeGroupObj.name, member)
                     }
                   }}
-                  className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition-colors ${
+                  className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition-all duration-150 ${
                     isSelected
-                      ? 'border-accent/50 bg-accent-soft'
-                      : 'border-line bg-panel hover:bg-panel-hover'
+                      ? 'border-accent/50 bg-accent-soft shadow-glow'
+                      : 'border-line bg-panel shadow-card hover:border-line-strong hover:bg-panel-hover'
                   } ${!selectable ? 'cursor-default' : ''}`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -364,7 +370,7 @@ export function Proxies() {
                       <Check size={14} strokeWidth={2.6} className="shrink-0 text-accent" />
                     )}
                   </div>
-                  <div className="mt-2.5 flex items-center justify-between text-[11.5px] text-muted">
+                  <div className="mt-3 flex items-center justify-between text-[11.5px] text-muted">
                     {matchedNode ? (
                       <>
                         <Badge tone="neutral">{PROTOCOL_LABEL[matchedNode.protocol]}</Badge>
@@ -412,17 +418,17 @@ export function Proxies() {
           </Empty>
         </Card>
       ) : viewMode === 'grid' ? (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
           <button
             type="button"
             onClick={() => {
               if (!autoSelected) void selectNode(null)
             }}
             title="按延迟自动挑选，每 5 分钟重新测速"
-            className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition-colors ${
+            className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition-all duration-150 ${
               autoSelected
-                ? 'border-accent/50 bg-accent-soft'
-                : 'border-line bg-panel hover:bg-panel-hover'
+                ? 'border-accent/50 bg-accent-soft shadow-glow'
+                : 'border-line bg-panel shadow-card hover:border-line-strong hover:bg-panel-hover'
             }`}
           >
             <div className="flex items-center justify-between gap-2">
@@ -432,8 +438,8 @@ export function Proxies() {
               </div>
               {autoSelected && <Check size={14} strokeWidth={2.6} className="shrink-0 text-accent" />}
             </div>
-            <div className="mt-2.5 flex items-center justify-between text-[11.5px] text-muted">
-              <span>AUTO · url-test</span>
+            <div className="mt-3 flex items-center justify-between text-[11.5px] text-muted">
+              <Badge tone="accent">AUTO</Badge>
               <span className="text-faint">延迟最低优先</span>
             </div>
           </button>
@@ -450,10 +456,10 @@ export function Proxies() {
                   if (!isSelected) void selectNode(node.id)
                 }}
                 title={isSelected ? '当前已选中此节点' : '点击切换到此节点'}
-                className={`flex cursor-pointer flex-col justify-between rounded-xl border p-3.5 transition-colors ${
+                className={`flex cursor-pointer flex-col justify-between rounded-2xl border p-4 transition-all duration-150 ${
                   isSelected
-                    ? 'border-accent/50 bg-accent-soft'
-                    : 'border-line bg-panel hover:bg-panel-hover'
+                    ? 'border-accent/50 bg-accent-soft shadow-glow'
+                    : 'border-line bg-panel shadow-card hover:border-line-strong hover:bg-panel-hover'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -473,7 +479,7 @@ export function Proxies() {
                   </div>
                   {isSelected && <Check size={14} strokeWidth={2.6} className="shrink-0 text-accent" />}
                 </div>
-                <div className="mt-2.5 flex items-center justify-between gap-2 text-[11.5px]">
+                <div className="mt-3 flex items-center justify-between gap-2 text-[11.5px]">
                   <span className="truncate text-muted">
                     {PROTOCOL_LABEL[node.protocol]}
                     {node.transport !== 'tcp' && ` · ${node.transport}`}
@@ -487,7 +493,7 @@ export function Proxies() {
                       void testNodeDelay(node.id)
                     }}
                     title="点击单独测速"
-                    className="shrink-0 rounded-md border border-line/70 bg-panel-2 px-1.5 py-0.5 text-[11px] tabular hover:border-line-strong"
+                    className="shrink-0 rounded-lg border border-line bg-panel-2 px-2 py-0.5 text-[11px] tabular transition-colors hover:border-line-strong"
                   >
                     {probing ? (
                       <span className="text-muted">测速中…</span>
@@ -503,9 +509,9 @@ export function Proxies() {
           })}
         </div>
       ) : (
-        <Card className="p-0">
+        <Card className="overflow-hidden p-0">
           <div>
-            <div className="grid grid-cols-[1fr_88px_1fr_92px_76px] gap-4 border-b border-line px-5 py-2.5 text-[11px] font-semibold tracking-wide text-faint uppercase">
+            <div className="grid grid-cols-[1fr_84px_minmax(120px,1fr)_88px_72px] gap-3 border-b border-line px-5 py-2.5 text-[11px] font-semibold tracking-wide text-faint uppercase">
               <div>名称</div>
               <div>协议</div>
               <div>地址</div>
@@ -519,8 +525,8 @@ export function Proxies() {
               title="按延迟自动挑选，每 5 分钟重新测速"
               className={
                 autoSelected
-                  ? 'grid w-full cursor-pointer grid-cols-[1fr_88px_1fr_92px_76px] items-center gap-4 border-b border-line bg-accent-soft px-5 py-3 text-left text-[13px]'
-                  : 'grid w-full cursor-pointer grid-cols-[1fr_88px_1fr_92px_76px] items-center gap-4 border-b border-line px-5 py-3 text-left text-[13px] hover:bg-panel-hover'
+                  ? 'grid w-full cursor-pointer grid-cols-[1fr_84px_minmax(120px,1fr)_88px_72px] items-center gap-3 border-b border-line bg-accent-soft px-5 py-3 text-left text-[13px]'
+                  : 'grid w-full cursor-pointer grid-cols-[1fr_84px_minmax(120px,1fr)_88px_72px] items-center gap-3 border-b border-line px-5 py-3 text-left text-[13px] hover:bg-panel-hover'
               }
             >
               <div className="flex min-w-0 items-center gap-2">
@@ -540,7 +546,7 @@ export function Proxies() {
             <VirtualList
               items={visible}
               rowHeight={46}
-              maxHeightClass="max-h-[calc(100vh-300px)]"
+              maxHeightClass="max-h-[calc(100vh-340px)]"
               renderRow={(node) => {
                 const isSelected = node.id === selectedNodeId
                 const starred = favoriteSet.has(node.id)
@@ -555,8 +561,8 @@ export function Proxies() {
                     title={isSelected ? '当前已选中此节点' : '点击切换到此节点'}
                     className={
                       isSelected
-                        ? 'grid h-[46px] cursor-pointer grid-cols-[1fr_88px_1fr_92px_76px] items-center gap-4 border-b border-line bg-accent-soft px-5 text-[13px]'
-                        : 'grid h-[46px] cursor-pointer grid-cols-[1fr_88px_1fr_92px_76px] items-center gap-4 border-b border-line px-5 text-[13px] last:border-b-0 hover:bg-panel-hover'
+                        ? 'grid h-[46px] cursor-pointer grid-cols-[1fr_84px_minmax(120px,1fr)_88px_72px] items-center gap-3 border-b border-line bg-accent-soft px-5 text-[13px]'
+                        : 'grid h-[46px] cursor-pointer grid-cols-[1fr_84px_minmax(120px,1fr)_88px_72px] items-center gap-3 border-b border-line px-5 text-[13px] last:border-b-0 hover:bg-panel-hover'
                     }
                   >
                     <div className="flex min-w-0 items-center gap-2">
@@ -581,7 +587,7 @@ export function Proxies() {
                     <div className="truncate select-text text-muted tabular">
                       {node.server}:{node.port}
                     </div>
-                    <div className="text-muted">
+                    <div className="truncate text-muted">
                       {node.transport}
                       {node.security !== '-' && (
                         <span className="ml-1 text-faint">/{node.security}</span>
@@ -613,21 +619,14 @@ export function Proxies() {
         </Card>
       )}
 
-      <p className="mt-3 text-[12px] text-faint">
-        TCP 延迟只说明端点可达（凭据错误也会握手成功）；真实延迟由核心通过节点发起请求，
-        能证明代理真的可用，但需要运行中的 Mihomo 或 sing-box（Xray 没有控制器 API）。
+      <p className="text-[12px] text-faint">
+        TCP 延迟测量直连握手时间（TUN 下自动绑定物理网卡防环路）；真实延迟通过运行中的 Mihomo 或
+        sing-box 发起请求，能验证节点可用性与真实往返延迟。
       </p>
     </div>
   )
 }
 
-/**
- * Latency cell.
- *
- * The colour thresholds are about distance, not quality: under 200 ms is a
- * nearby endpoint, over 500 ms is far away. A failed probe says 超时 and keeps
- * the reason in the tooltip rather than inventing a number.
- */
 function LatencyCell({ sample }: { sample?: LatencySample }) {
   if (!sample) return <span className="text-faint">—</span>
   if (sample.latency_ms === null) {

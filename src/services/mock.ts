@@ -153,7 +153,9 @@ function status(): ManagerStatus {
     active_core: activeCore,
     exclusive: true,
     data_dir: 'C:\\Users\\you\\AppData\\Roaming\\TriProxy',
-    process_memory_bytes: 41_200_000,
+    process_memory_bytes: 159_700_000,
+    app_memory_bytes: 41_200_000,
+    webview_memory_bytes: 118_500_000,
     cores,
   }
 }
@@ -334,7 +336,6 @@ export async function mockCall<T>(command: string, args?: Record<string, unknown
       const enabled = Boolean(args?.enabled)
       if (enabled) tunAuthorized = true
       settings = { ...settings, tun: enabled }
-      if (enabled) proxyEnabled = false
       return status() as T
     }
     case 'set_rule_mode':

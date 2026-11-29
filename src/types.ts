@@ -59,8 +59,12 @@ export interface ManagerStatus {
   active_core: CoreKind | null
   exclusive: boolean
   data_dir: string
-  /** Resident memory of the process hosting the shell, in bytes. */
+  /** Total resident memory of the app (main host + WebView descendants), in bytes. */
   process_memory_bytes: number | null
+  /** Resident memory of the Rust host process itself, in bytes. */
+  app_memory_bytes: number | null
+  /** Sum of resident memory of WebView/UI helper processes, in bytes. */
+  webview_memory_bytes: number | null
   cores: CoreReport[]
 }
 

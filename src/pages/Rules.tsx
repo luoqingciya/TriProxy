@@ -13,21 +13,30 @@
  * Additional terms under GNU GPL v3 section 7 apply: see ADDITIONAL-TERMS.md.
  */
 
-import { RotateCw, Search, X } from 'lucide-react'
+import { GitBranch, Layers, RotateCw, Search, Shield, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { PageHeader } from '../components/Sidebar'
-import { Badge, Button, Card, Empty, FilterChip, SectionTitle } from '../components/ui'
+import {
+  Badge,
+  Button,
+  Card,
+  Empty,
+  FilterChip,
+  SectionTitle,
+  SegmentedControl,
+  StatCard,
+} from '../components/ui'
 import { api } from '../services/api'
 import { useApp } from '../store/app'
 import type { EffectiveRulesView, RuleMode } from '../types'
 
 const PAGE_LIMIT = 300
 
-const MODES: { key: RuleMode; label: string }[] = [
-  { key: 'split', label: '规则分流' },
-  { key: 'global', label: '全局代理' },
-  { key: 'direct', label: '全局直连' },
+const MODES: { value: RuleMode; label: string }[] = [
+  { value: 'split', label: '规则分流' },
+  { value: 'global', label: '全局代理' },
+  { value: 'direct', label: '全局直连' },
 ]
 
 function targetTone(target: string): 'accent' | 'neutral' | 'danger' {
@@ -97,7 +106,7 @@ export function Rules() {
   const currentMode = settings?.rule_mode ?? data?.mode ?? 'split'
 
   return (
-    <div>
+    <div className="mx-auto w-full max-w-[1480px] space-y-4">
       <PageHeader
         title="规则"
         description={
@@ -109,23 +118,13 @@ export function Rules() {
         }
         actions={
           <>
-            <div className="flex items-center gap-0.5 rounded-lg border border-line bg-panel p-1 text-[12px]">
-              {MODES.map((mode) => (
-                <button
-                  key={mode.key}
-                  type="button"
-                  disabled={!settings || busy}
-                  onClick={() => void setRuleMode(mode.key)}
-                  className={`rounded-md px-2.5 py-1 transition-colors ${
-                    currentMode === mode.key
-                      ? 'bg-accent-soft font-medium text-accent'
-                      : 'text-muted hover:text-fg'
-                  }`}
-                >
-                  {mode.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              size="sm"
+              value={currentMode}
+              options={MODES}
+              disabled={!settings || busy}
+              onChange={(mode) => void setRuleMode(mode)}
+            />
             <Button onClick={() => void loadRules()} disabled={loading}>
               <RotateCw size={13} className={loading ? 'animate-spin' : ''} />
               刷新
@@ -134,41 +133,53 @@ export function Rules() {
         }
       />
 
-      <div className="mb-4 flex flex-wrap items-center gap-2 text-[12px] text-muted">
-        <Badge tone={data?.source === 'subscription' ? 'accent' : 'neutral'}>
-          {data?.source === 'subscription' ? '订阅规则优先' : '内置分流规则'}
-        </Badge>
-        {data && (
-          <>
-            <span>自定义规则 {data.custom_rules.length} 条</span>
-            <span>·</span>
-            <span>规则集 {data.rule_sets.length} 个</span>
-            <span>·</span>
-            <span>兜底策略 MATCH → {data.default_target}</span>
-            {data.groups.length > 0 && (
-              <>
-                <span>·</span>
-                <span>分流策略组 {data.groups.length} 个</span>
-              </>
-            )}
-          </>
-        )}
-      </div>
+      {data && (
+        <div className="grid grid-cols-2 gap-3.5 md:grid-cols-4">
+          <StatCard
+            icon={<GitBranch size={15} />}
+            tone={data.source === 'subscription' ? 'accent' : 'neutral'}
+            label="规则来源"
+            value={data.source === 'subscription' ? '订阅优先' : '内置规则'}
+            sublabel={`兜底策略 MATCH → ${data.default_target}`}
+          />
+          <StatCard
+            icon={<Shield size={15} />}
+            tone="neutral"
+            label="生效规则总数"
+            value={`${allRules.length} 条`}
+            sublabel={`自定义 ${data.custom_rules.length} · 预设/订阅 ${data.profile_rules.length}`}
+          />
+          <StatCard
+            icon={<Layers size={15} />}
+            tone="neutral"
+            label="远程规则集"
+            value={`${data.rule_sets.length} 个`}
+            sublabel="Mihomo (.mrs) / sing-box (.srs)"
+          />
+          <StatCard
+            icon={<GitBranch size={15} />}
+            tone="accent"
+            label="分流策略组"
+            value={`${data.groups.length} 个`}
+            sublabel="在「节点」页可切换成员"
+          />
+        </div>
+      )}
 
       {currentMode !== 'split' && (
-        <Card className="mb-4 border-accent/30 bg-accent-soft/40 py-3">
-          <p className="text-[12.5px] text-muted">
+        <Card className="border-accent/30 bg-accent-soft/45 py-3.5">
+          <p className="text-[12.5px] text-fg">
             当前处于
-            <strong className="mx-1 text-fg">
+            <strong className="mx-1 text-accent">
               {currentMode === 'global' ? '全局代理' : '全局直连'}
             </strong>
-            模式，所有流量将跳过分流列表统一转发；切换到「规则分流」后会按下方顺序匹配。
+            模式，所有流量将跳过分流列表统一转发；切换回「规则分流」后会按下方顺序匹配。
           </p>
         </Card>
       )}
 
       {data && data.rule_sets.length > 0 && (
-        <Card className="mb-4">
+        <Card>
           <SectionTitle title={`规则集 (${data.rule_sets.length})`} />
           <div className="overflow-x-auto">
             <table className="w-full text-left text-[12.5px]">
@@ -209,49 +220,51 @@ export function Rules() {
         </Card>
       )}
 
-      <div className="mb-3 flex flex-wrap items-center gap-2.5">
-        <div className="relative min-w-[220px] flex-1">
-          <Search
-            size={14}
-            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint"
-          />
-          <input
-            type="text"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape' && query) setQuery('')
-            }}
-            placeholder="搜索域名、IP CIDR、规则类型或策略组"
-            className="w-full rounded-lg border border-line bg-panel py-2 pr-8 pl-9 text-[13px] text-fg outline-none placeholder:text-faint focus:border-line-strong"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              aria-label="清空搜索"
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 text-faint hover:text-fg"
-            >
-              <X size={13} />
-            </button>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-line bg-panel p-1">
-          <FilterChip
-            active={targetFilter === 'all'}
-            onClick={() => setTargetFilter('all')}
-            label="全部"
-          />
-          {targets.slice(0, 8).map((target) => (
-            <FilterChip
-              key={target}
-              active={targetFilter === target}
-              onClick={() => setTargetFilter(target)}
-              label={target}
+      <Card className="p-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative min-w-[220px] flex-1">
+            <Search
+              size={14}
+              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint"
             />
-          ))}
+            <input
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && query) setQuery('')
+              }}
+              placeholder="搜索域名、IP CIDR、规则类型或策略组"
+              className="w-full rounded-xl border border-line bg-panel-2 py-2 pr-8 pl-9 text-[13px] text-fg outline-none placeholder:text-faint focus:border-accent"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="清空搜索"
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 text-faint hover:text-fg"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1 rounded-xl border border-line bg-panel-2 p-1">
+            <FilterChip
+              active={targetFilter === 'all'}
+              onClick={() => setTargetFilter('all')}
+              label="全部"
+            />
+            {targets.slice(0, 8).map((target) => (
+              <FilterChip
+                key={target}
+                active={targetFilter === target}
+                onClick={() => setTargetFilter(target)}
+                label={target}
+              />
+            ))}
+          </div>
         </div>
-      </div>
+      </Card>
 
       <Card className="overflow-hidden p-0">
         {visibleRules.length === 0 ? (
@@ -262,10 +275,10 @@ export function Rules() {
               {visibleRules.map((rule, index) => (
                 <div
                   key={`${rule.source}-${rule.kind}-${rule.value}-${index}`}
-                  className="grid grid-cols-[130px_1fr_140px_72px] items-center gap-3 px-4 py-2.5"
+                  className="grid grid-cols-[118px_1fr_auto_54px] items-center gap-3 px-4 py-2.5 transition-colors hover:bg-panel-hover/60"
                 >
                   <span className="truncate font-mono text-[11.5px] text-muted">{rule.kind}</span>
-                  <span className="truncate select-text font-mono text-fg" title={rule.value}>
+                  <span className="min-w-0 truncate select-text font-mono text-fg" title={rule.value}>
                     {rule.value}
                   </span>
                   <div className="flex justify-end">
@@ -282,7 +295,7 @@ export function Rules() {
               ))}
             </div>
             {filteredRules.length > visibleRules.length && (
-              <div className="flex items-center justify-between border-t border-line px-4 py-2.5 text-[12px] text-muted">
+              <div className="flex items-center justify-between border-t border-line px-4 py-3 text-[12px] text-muted">
                 <span>
                   已显示 {visibleRules.length} / {filteredRules.length} 条
                 </span>

@@ -49,6 +49,7 @@ static TRAY_READY: AtomicBool = AtomicBool::new(false);
 /// same banner it uses for its own errors.
 pub const NOTICE_EVENT: &str = "triproxy-notice";
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TrayState {
     pub status: String,
     pub running: bool,
@@ -158,6 +159,11 @@ fn build_menu(
 
 /// Replace the menu with one that reflects `state`.
 pub fn sync(app: &AppHandle, state: &TrayState) {
+    #[cfg(target_os = "linux")]
+    if linux_helper::sync(state) {
+        return;
+    }
+
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
@@ -169,16 +175,54 @@ pub fn sync(app: &AppHandle, state: &TrayState) {
     }
 }
 
+pub fn shutdown_helper() {
+    #[cfg(target_os = "linux")]
+    linux_helper::shutdown();
+}
+
+pub(crate) fn run_helper_app(context: tauri::Context) {
+    #[cfg(target_os = "linux")]
+    linux_helper::run_helper_app(context);
+    #[cfg(not(target_os = "linux"))]
+    let _ = context;
+}
+
+fn handle_menu_event(app: &AppHandle, id: &str) {
+    let app = app.clone();
+    match id {
+        "show" => show_window(&app),
+        "toggle-core" => {
+            tauri::async_runtime::spawn(async move { toggle_core(app).await });
+        }
+        "mode-rule" => {
+            tauri::async_runtime::spawn(
+                async move { switch_rule_mode(app, RuleMode::Split).await },
+            );
+        }
+        "mode-global" => {
+            tauri::async_runtime::spawn(
+                async move { switch_rule_mode(app, RuleMode::Global).await },
+            );
+        }
+        "mode-direct" => {
+            tauri::async_runtime::spawn(
+                async move { switch_rule_mode(app, RuleMode::Direct).await },
+            );
+        }
+        "toggle-proxy" => {
+            tauri::async_runtime::spawn(async move { toggle_system_proxy(app).await });
+        }
+        "toggle-tun" => {
+            tauri::async_runtime::spawn(async move { toggle_tun(app).await });
+        }
+        "quit" => app.exit(0),
+        _ => {}
+    }
+}
+
 pub fn install(app: &tauri::App) -> tauri::Result<()> {
     #[cfg(target_os = "linux")]
-    if triproxy_core::is_elevated()
-        && std::env::var("DBUS_SESSION_BUS_ADDRESS")
-            .ok()
-            .is_none_or(|v| v.trim().is_empty())
-    {
-        tracing::info!(
-            "skipping tray icon while elevated without DBUS_SESSION_BUS_ADDRESS so window close exits cleanly"
-        );
+    if linux_helper::try_spawn(app)? {
         return Ok(());
     }
 
@@ -190,36 +234,7 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
         // Left click is "show/hide the window"; the menu is right-click only.
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
-            let app = app.clone();
-            match event.id().as_ref() {
-                "show" => show_window(&app),
-                "toggle-core" => {
-                    tauri::async_runtime::spawn(async move { toggle_core(app).await });
-                }
-                "mode-rule" => {
-                    tauri::async_runtime::spawn(async move {
-                        switch_rule_mode(app, RuleMode::Split).await
-                    });
-                }
-                "mode-global" => {
-                    tauri::async_runtime::spawn(async move {
-                        switch_rule_mode(app, RuleMode::Global).await
-                    });
-                }
-                "mode-direct" => {
-                    tauri::async_runtime::spawn(async move {
-                        switch_rule_mode(app, RuleMode::Direct).await
-                    });
-                }
-                "toggle-proxy" => {
-                    tauri::async_runtime::spawn(async move { toggle_system_proxy(app).await });
-                }
-                "toggle-tun" => {
-                    tauri::async_runtime::spawn(async move { toggle_tun(app).await });
-                }
-                "quit" => app.exit(0),
-                _ => {}
-            }
+            handle_menu_event(app, event.id().as_ref());
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -239,6 +254,267 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
     builder.build(app)?;
     TRAY_READY.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+mod linux_helper {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    use tauri::Manager;
+
+    use super::{build_menu, handle_menu_event, toggle_window, TrayState, TRAY_ID, TRAY_READY};
+
+    struct HelperHandle {
+        stdin: ChildStdin,
+        child: Child,
+    }
+
+    static HELPER: OnceLock<Mutex<Option<HelperHandle>>> = OnceLock::new();
+    static HELPER_EXITING: AtomicBool = AtomicBool::new(false);
+
+    pub fn sync(state: &TrayState) -> bool {
+        let Some(lock) = HELPER.get() else {
+            return false;
+        };
+        let Ok(mut guard) = lock.lock() else {
+            return false;
+        };
+        let Some(helper) = guard.as_mut() else {
+            return false;
+        };
+        let Ok(line) = serde_json::to_string(state) else {
+            return true;
+        };
+        if writeln!(helper.stdin, "{line}").is_err() || helper.stdin.flush().is_err() {
+            tracing::warn!("tray helper stdin closed");
+            *guard = None;
+            TRAY_READY.store(false, Ordering::Relaxed);
+        }
+        true
+    }
+
+    pub fn shutdown() {
+        let Some(lock) = HELPER.get() else {
+            return;
+        };
+        if let Ok(mut guard) = lock.lock() {
+            if let Some(mut helper) = guard.take() {
+                drop(helper.stdin);
+                let _ = helper.child.kill();
+                let _ = helper.child.wait();
+            }
+        }
+        TRAY_READY.store(false, Ordering::Relaxed);
+    }
+
+    pub fn try_spawn(app: &tauri::App) -> tauri::Result<bool> {
+        if !triproxy_core::is_elevated()
+            || std::env::var("DBUS_SESSION_BUS_ADDRESS")
+                .ok()
+                .is_some_and(|v| !v.trim().is_empty())
+        {
+            return Ok(false);
+        }
+
+        let Some(orig_uid) = std::env::var("TRIPROXY_ORIG_UID")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|&uid| uid > 0)
+        else {
+            tracing::info!("skipping tray icon while elevated without original user session env");
+            return Ok(true);
+        };
+
+        let Some(orig_dbus) = std::env::var("TRIPROXY_ORIG_DBUS_SESSION_BUS_ADDRESS")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        else {
+            tracing::info!(
+                "skipping tray icon while elevated without original DBUS_SESSION_BUS_ADDRESS"
+            );
+            return Ok(true);
+        };
+
+        let orig_gid = std::env::var("TRIPROXY_ORIG_GID")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(orig_uid);
+
+        let Ok(exe) = std::env::current_exe() else {
+            return Ok(true);
+        };
+
+        let mut cmd = Command::new(exe);
+        cmd.arg("--tray-helper")
+            .env("TRIPROXY_NO_ELEVATE", "1")
+            .env("DBUS_SESSION_BUS_ADDRESS", orig_dbus)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .uid(orig_uid)
+            .gid(orig_gid);
+
+        for (src, dst) in [
+            ("TRIPROXY_ORIG_XDG_RUNTIME_DIR", "XDG_RUNTIME_DIR"),
+            ("TRIPROXY_ORIG_HOME", "HOME"),
+            ("XDG_CURRENT_DESKTOP", "XDG_CURRENT_DESKTOP"),
+        ] {
+            if let Ok(val) = std::env::var(src) {
+                if !val.trim().is_empty() {
+                    cmd.env(dst, val);
+                }
+            }
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                tracing::warn!(%error, "could not spawn non-root tray helper");
+                return Ok(true);
+            }
+        };
+
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(true);
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(true);
+        };
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<bool>();
+        let app_handle = app.handle().clone();
+        std::thread::Builder::new()
+            .name("triproxy-tray-helper-rx".to_string())
+            .spawn(move || {
+                let reader = BufReader::new(stdout);
+                let mut ready_tx = Some(ready_tx);
+                for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if trimmed == "ready" {
+                        if let Some(tx) = ready_tx.take() {
+                            let _ = tx.send(true);
+                        }
+                    } else if trimmed == "click" {
+                        toggle_window(&app_handle);
+                    } else if let Some(id) = trimmed.strip_prefix("menu:") {
+                        handle_menu_event(&app_handle, id);
+                    }
+                }
+                if let Some(tx) = ready_tx.take() {
+                    let _ = tx.send(false);
+                }
+                TRAY_READY.store(false, Ordering::Relaxed);
+            })
+            .ok();
+
+        let ready = ready_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or(false);
+        if ready {
+            let lock = HELPER.get_or_init(|| Mutex::new(None));
+            if let Ok(mut guard) = lock.lock() {
+                *guard = Some(HelperHandle { stdin, child });
+            }
+            TRAY_READY.store(true, Ordering::Relaxed);
+            tracing::info!("linux tray helper started under user session");
+        } else {
+            tracing::warn!("linux tray helper did not report ready within timeout");
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+
+        Ok(true)
+    }
+
+    pub fn run_helper_app(context: tauri::Context) {
+        let builder = tauri::Builder::default().setup(|app| {
+            let menu = build_menu(app, &TrayState::default())?;
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+                .tooltip("TriProxy")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|_app, event| {
+                    let mut out = std::io::stdout().lock();
+                    let _ = writeln!(out, "menu:{}", event.id().as_ref());
+                    let _ = out.flush();
+                })
+                .on_tray_icon_event(|_tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let mut out = std::io::stdout().lock();
+                        let _ = writeln!(out, "click");
+                        let _ = out.flush();
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            tray_builder.build(app)?;
+
+            {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "ready");
+                let _ = out.flush();
+            }
+
+            let handle = app.handle().clone();
+            std::thread::Builder::new()
+                .name("triproxy-tray-helper-tx".to_string())
+                .spawn(move || {
+                    let stdin = std::io::stdin();
+                    let reader = BufReader::new(stdin.lock());
+                    for line in reader.lines().map_while(Result::ok) {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(state) = serde_json::from_str::<TrayState>(trimmed) {
+                            let sync_handle = handle.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                if let Some(tray) = sync_handle.tray_by_id(TRAY_ID) {
+                                    if let Ok(menu) = build_menu(&sync_handle, &state) {
+                                        let _ = tray.set_menu(Some(menu));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    HELPER_EXITING.store(true, Ordering::SeqCst);
+                    handle.exit(0);
+                })
+                .ok();
+
+            Ok(())
+        });
+
+        let app = builder
+            .build(context)
+            .expect("error while running TriProxy tray helper");
+        app.run(|_app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if !HELPER_EXITING.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
+        });
+    }
 }
 
 /// Show and focus the main window.
