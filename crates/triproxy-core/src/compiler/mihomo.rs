@@ -167,6 +167,13 @@ impl ConfigCompiler for MihomoCompiler {
             document = document.with("dns", dns_block(dns_mode, options.ipv6, use_geosite_policy));
         }
 
+        document = document.with(
+            "profile",
+            Yaml::map()
+                .with("store-selected", Yaml::bool(true))
+                .with("store-fake-ip", Yaml::bool(true)),
+        );
+
         document = document.with("sniffer", sniffer_block());
 
         if options.tun {
@@ -1153,6 +1160,7 @@ mod tests {
         assert!(text.contains("\"secret\": \"s3cr3t\""), "{text}");
         assert!(text.contains("\"unified-delay\": true"), "{text}");
         assert!(text.contains("\"tcp-concurrent\": true"), "{text}");
+        assert!(text.contains("\"store-fake-ip\": true"), "{text}");
         assert!(text.contains("\"nameserver-policy\":"), "{text}");
         assert!(text.contains("\"+.cn\": \"223.5.5.5\""), "{text}");
         assert!(text.contains("tls://8.8.8.8:853#PROXY"), "{text}");

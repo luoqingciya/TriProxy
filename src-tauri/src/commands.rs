@@ -151,6 +151,9 @@ async fn apply_compiled_switch(
         .store(kind.has_controller(), Ordering::Relaxed);
 
     apply_network_proxy_state(state, settings).await;
+    if settings.tun {
+        let _ = tokio::task::spawn_blocking(triproxy_core::flush_os_dns_cache).await;
+    }
     state.notify_traffic();
     sync_tray(app).await;
     Ok(state.manager.status().await)
@@ -722,6 +725,9 @@ pub async fn start_core(
     }
 
     apply_network_proxy_state(&state, &settings).await;
+    if settings.tun {
+        let _ = tokio::task::spawn_blocking(triproxy_core::flush_os_dns_cache).await;
+    }
     state.notify_traffic();
     sync_tray(&app).await;
     Ok(state.manager.status().await)
@@ -1128,6 +1134,9 @@ pub async fn set_tun(
         return apply_compiled_switch(&app, &state, &next_settings, target_core).await;
     }
 
+    if !enabled {
+        let _ = tokio::task::spawn_blocking(triproxy_core::flush_os_dns_cache).await;
+    }
     sync_tray(&app).await;
     Ok(state.manager.status().await)
 }
