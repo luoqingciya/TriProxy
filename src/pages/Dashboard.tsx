@@ -116,8 +116,11 @@ export function Dashboard() {
   const updateCore = useApp((state) => state.updateCore)
   const stop = useApp((state) => state.stop)
   const [showWhy, setShowWhy] = useState(false)
+  const [showCores, setShowCores] = useState<boolean | null>(null)
 
   const running = status?.cores.find((core) => core.state === 'running')
+  const anyCoreInstalled = status?.cores.some((core) => core.binary) ?? true
+  const coresExpanded = showCores ?? !anyCoreInstalled
   const connected = Boolean(running)
   const activeProfile = library.profiles.find((entry) => entry.id === library.active)
   const activeNodeName = activeProfile?.selected_node
@@ -610,23 +613,66 @@ export function Dashboard() {
         )}
       </Card>
 
-      {/* Core Management Cards (3-column modern grid, no cramped table!) */}
+      {/* Core Management Card (collapsed by default once cores exist, keeping unified UX clean) */}
       <Card>
-        <SectionTitle
-          title="代理核心管理"
-          hint="同一时刻仅运行一个核心，支持一键无缝热切换与在线更新"
-          action={
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[14.5px] font-semibold text-fg">
+                底层代理核心管理（高级）
+              </span>
+              <Badge tone="neutral">默认由系统统一调度</Badge>
+            </div>
+            <p className="mt-0.5 text-[12px] text-faint">
+              同一配置自动编译到全部核心；日常无需手动操作，展开后可切换或更新核心
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setPage('profiles')}
-              className="inline-flex items-center gap-1 text-[12px] text-muted hover:text-fg"
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-panel-2 px-2.5 py-1.5 text-[12px] text-muted transition-colors hover:border-line-strong hover:text-fg"
             >
               <Layers size={13} />
               配置库
             </button>
-          }
-        />
-        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+            <button
+              type="button"
+              onClick={() => setShowCores(!coresExpanded)}
+              className="inline-flex items-center gap-1 rounded-lg border border-line bg-panel-2 px-3 py-1.5 text-[12px] font-medium text-accent transition-colors hover:border-accent/40 hover:bg-accent-soft"
+            >
+              {coresExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              {coresExpanded ? '收起核心管理' : '管理 / 切换核心'}
+            </button>
+          </div>
+        </div>
+
+        {!coresExpanded && status && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+            {status.cores.map((core) => {
+              const isRunning = core.state === 'running'
+              return (
+                <div
+                  key={core.kind}
+                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[12px] tabular ${
+                    isRunning
+                      ? 'border-accent/40 bg-accent-soft/60 text-fg'
+                      : 'border-line bg-panel-2/70 text-muted'
+                  }`}
+                >
+                  <StateDot state={core.state} />
+                  <span className="font-medium">{CORE_LABEL[core.kind]}</span>
+                  <span className="text-faint">
+                    {core.binary_version ? `v${core.binary_version}` : '未安装'}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {coresExpanded && (
+          <div className="animate-card-expand mt-4 grid grid-cols-1 gap-3.5 border-t border-line pt-4 md:grid-cols-3">
           {status?.cores.map((core) => {
             const isRunning = core.state === 'running'
             return (
@@ -710,7 +756,8 @@ export function Dashboard() {
               </div>
             )
           })}
-        </div>
+          </div>
+        )}
       </Card>
     </div>
   )

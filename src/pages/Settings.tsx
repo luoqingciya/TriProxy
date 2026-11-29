@@ -15,8 +15,9 @@
 
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
-  Cpu,
   Download,
   GitBranch,
   HardDrive,
@@ -58,7 +59,7 @@ type SettingsTab = 'general' | 'network' | 'core' | 'rules' | 'system'
 const SETTINGS_TABS: { value: SettingsTab; label: string; icon: React.ReactNode }[] = [
   { value: 'general', label: '常规与外观', icon: <Sliders size={13} /> },
   { value: 'network', label: '网络与代理', icon: <Network size={13} /> },
-  { value: 'core', label: '内核与 DNS', icon: <Cpu size={13} /> },
+  { value: 'core', label: '路由与 DNS', icon: <Sliders size={13} /> },
   { value: 'rules', label: '分流规则', icon: <GitBranch size={13} /> },
   { value: 'system', label: '系统与维护', icon: <HardDrive size={13} /> },
 ]
@@ -74,6 +75,89 @@ const PROBE_PRESETS = [
   { label: 'gstatic 204', url: 'http://www.gstatic.com/generate_204' },
   { label: 'Cloudflare', url: 'https://cp.cloudflare.com/generate_204' },
   { label: 'Apple Captive', url: 'http://captive.apple.com/hotspot-detect.html' },
+] as const
+
+const UNIFIED_RULE_PRESETS = [
+  {
+    id: 'ai',
+    label: 'AI 服务走代理',
+    desc: 'OpenAI / Claude / Gemini',
+    rules: [
+      'DOMAIN-SUFFIX,openai.com,PROXY',
+      'DOMAIN-SUFFIX,chatgpt.com,PROXY',
+      'DOMAIN-SUFFIX,oaistatic.com,PROXY',
+      'DOMAIN-SUFFIX,oaiusercontent.com,PROXY',
+      'DOMAIN-SUFFIX,anthropic.com,PROXY',
+      'DOMAIN-SUFFIX,claude.ai,PROXY',
+      'DOMAIN-SUFFIX,gemini.google.com,PROXY',
+    ],
+  },
+  {
+    id: 'dev',
+    label: 'GitHub 与开发源走代理',
+    desc: 'GitHub / crates.io / npm / PyPI',
+    rules: [
+      'DOMAIN-SUFFIX,github.com,PROXY',
+      'DOMAIN-SUFFIX,githubusercontent.com,PROXY',
+      'DOMAIN-SUFFIX,githubassets.com,PROXY',
+      'DOMAIN-SUFFIX,ghcr.io,PROXY',
+      'DOMAIN-SUFFIX,npmjs.org,PROXY',
+      'DOMAIN-SUFFIX,crates.io,PROXY',
+      'DOMAIN-SUFFIX,pypi.org,PROXY',
+    ],
+  },
+  {
+    id: 'google',
+    label: 'Google 与 YouTube 走代理',
+    desc: 'Search / YouTube / gstatic',
+    rules: [
+      'DOMAIN-SUFFIX,google.com,PROXY',
+      'DOMAIN-SUFFIX,googlevideo.com,PROXY',
+      'DOMAIN-SUFFIX,youtube.com,PROXY',
+      'DOMAIN-SUFFIX,ytimg.com,PROXY',
+      'DOMAIN-SUFFIX,gstatic.com,PROXY',
+    ],
+  },
+  {
+    id: 'telegram',
+    label: 'Telegram 走代理',
+    desc: '域名与常用 DC 网段',
+    rules: [
+      'DOMAIN-SUFFIX,t.me,PROXY',
+      'DOMAIN-SUFFIX,telegram.org,PROXY',
+      'DOMAIN-SUFFIX,telegra.ph,PROXY',
+      'IP-CIDR,91.108.4.0/22,PROXY',
+      'IP-CIDR,149.154.160.0/20,PROXY',
+    ],
+  },
+  {
+    id: 'ads',
+    label: '常见广告域名拦截',
+    desc: '统一 REJECT 规则',
+    rules: [
+      'DOMAIN-SUFFIX,doubleclick.net,REJECT',
+      'DOMAIN-SUFFIX,googlesyndication.com,REJECT',
+      'DOMAIN-SUFFIX,googleadservices.com,REJECT',
+      'DOMAIN-SUFFIX,adservice.google.com,REJECT',
+      'DOMAIN-SUFFIX,adnxs.com,REJECT',
+      'DOMAIN-SUFFIX,taboola.com,REJECT',
+      'DOMAIN-SUFFIX,outbrain.com,REJECT',
+    ],
+  },
+  {
+    id: 'apple-ms',
+    label: 'Apple 与微软服务直连',
+    desc: 'App Store / iCloud / Windows Update',
+    rules: [
+      'DOMAIN-SUFFIX,apple.com,DIRECT',
+      'DOMAIN-SUFFIX,icloud.com,DIRECT',
+      'DOMAIN-SUFFIX,icloud-content.com,DIRECT',
+      'DOMAIN-SUFFIX,mzstatic.com,DIRECT',
+      'DOMAIN-SUFFIX,microsoft.com,DIRECT',
+      'DOMAIN-SUFFIX,msftconnecttest.com,DIRECT',
+      'DOMAIN-SUFFIX,windowsupdate.com,DIRECT',
+    ],
+  },
 ] as const
 
 export function Settings() {
@@ -109,6 +193,70 @@ export function Settings() {
   const [apiPortDraft, setApiPortDraft] = useState(String(settings?.api_port ?? 9090))
   const [proxyBypassDraft, setProxyBypassDraft] = useState(settings?.proxy_bypass ?? '')
   const [probeUrlDraft, setProbeUrlDraft] = useState(settings?.probe_url ?? '')
+  const [showAdvancedCore, setShowAdvancedCore] = useState<boolean | null>(null)
+  const [showRemoteRuleSets, setShowRemoteRuleSets] = useState<boolean | null>(null)
+
+  const hasCoreOverrides = Boolean(
+    settings &&
+      (settings.core_preference !== null || settings.rule_set || !settings.proxy_groups),
+  )
+  const advancedCoreOpen = showAdvancedCore ?? hasCoreOverrides
+  const remoteRuleSetsOpen = showRemoteRuleSets ?? ruleSetsText.trim().length > 0
+
+  function isPresetActive(rules: readonly string[]): boolean {
+    const existing = new Set(
+      rulesText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    )
+    return rules.every((rule) => existing.has(rule))
+  }
+
+  async function toggleRulePreset(label: string, presetRules: readonly string[]) {
+    if (!settings) return
+    const active = isPresetActive(presetRules)
+    const currentLines = rulesText.split(/\r?\n/)
+    const presetSet = new Set(presetRules)
+
+    let nextLines: string[]
+    if (active) {
+      nextLines = currentLines.filter((line) => !presetSet.has(line.trim()))
+    } else {
+      const existing = new Set(currentLines.map((line) => line.trim()).filter(Boolean))
+      nextLines = currentLines.filter((line, idx) => idx < currentLines.length - 1 || line.trim() !== '')
+      for (const rule of presetRules) {
+        if (!existing.has(rule)) nextLines.push(rule)
+      }
+    }
+
+    const nextText = nextLines.join('\n').trim()
+    setRulesError(null)
+    if (nextText !== '') {
+      try {
+        await api.validateRules(nextText)
+      } catch (error) {
+        setRulesError(String(error))
+        return
+      }
+    }
+
+    setRulesText(nextText)
+    await update({ custom_rules: nextText === '' ? null : nextText })
+    useApp.setState({
+      notice: `${active ? '已移除' : '已启用'}「${label}」规则${connected ? '，重启核心后生效' : ''}`,
+    })
+  }
+
+  async function resetCoreNormalization() {
+    if (!settings) return
+    await update({
+      core_preference: null,
+      rule_set: false,
+      proxy_groups: true,
+    })
+    useApp.setState({ notice: '已恢复全自动统一配置调度' })
+  }
 
   useEffect(() => {
     setRulesText(settings?.custom_rules ?? '')
@@ -551,46 +699,18 @@ export function Settings() {
         <div key="core" className="animate-page-enter grid grid-cols-1 gap-4 xl:grid-cols-2">
           <Card>
             <SectionTitle
-              title="核心调度与日志"
-              hint="控制 Smart 选核能力需求与核心日志输出级别"
+              title="统一配置编译与日志"
+              hint="仅需维护一份 TriProxy 配置与规则，系统会自动编译并调度至最优内核"
+              action={
+                <Badge tone={hasCoreOverrides ? 'warn' : 'accent'}>
+                  {hasCoreOverrides ? '已手动覆盖' : '全自动归一化'}
+                </Badge>
+              }
             />
-            <SettingRow
-              title="核心选择"
-              hint="Smart 由选核引擎自动匹配最佳核心；固定核心会在不支持当前需求时提示报错"
-            >
-              <Select
-                value={settings.core_preference ?? 'smart'}
-                onChange={(value) =>
-                  update({
-                    core_preference: value === 'smart' ? null : (value as CoreKind),
-                  })
-                }
-              >
-                {CORES.map((core) => (
-                  <option key={core ?? 'smart'} value={core ?? 'smart'}>
-                    {core === null ? 'Smart（推荐）' : CORE_LABEL[core]}
-                  </option>
-                ))}
-              </Select>
-            </SettingRow>
-            <SettingRow
-              title="原生 rule-set"
-              hint="仅 sing-box 原生支持；开启后 Smart Engine 会自动偏好 sing-box"
-            >
-              <Toggle
-                checked={settings.rule_set}
-                onChange={(rule_set) => update({ rule_set })}
-              />
-            </SettingRow>
-            <SettingRow
-              title="代理组支持"
-              hint="需要 select / url-test 等分组能力"
-            >
-              <Toggle
-                checked={settings.proxy_groups}
-                onChange={(proxy_groups) => update({ proxy_groups })}
-              />
-            </SettingRow>
+            <div className="rounded-xl border border-line bg-panel-2/70 p-3.5 text-[12.5px] leading-relaxed text-muted">
+              当前所有节点、分流规则、DNS 策略与 TUN 参数均采用统一格式存储，切换 Mihomo /
+              sing-box / Xray 时自动完成格式编译与映射，无需分别编写三套配置文件。
+            </div>
             <SettingRow title="日志级别" hint="调试连接与 DNS 问题时可切换为 debug">
               <Select
                 value={settings.log_level}
@@ -661,6 +781,84 @@ export function Settings() {
               </div>
             </div>
           </Card>
+
+          <Card className="xl:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[14.5px] font-semibold text-fg">
+                    高级：多核心手动覆盖
+                  </span>
+                  <Badge tone={hasCoreOverrides ? 'warn' : 'neutral'}>
+                    {hasCoreOverrides ? '已覆盖默认调度' : '默认由系统自动调度'}
+                  </Badge>
+                </div>
+                <p className="mt-0.5 text-[12px] text-faint">
+                  日常使用无需展开或调整这些核心差异项；仅在调试特定内核行为时按需修改
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {hasCoreOverrides && (
+                  <Button
+                    onClick={() => void resetCoreNormalization()}
+                    className="px-3 py-1.5 text-[12px]"
+                  >
+                    恢复全自动
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedCore(!advancedCoreOpen)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-line bg-panel-2 px-3 py-1.5 text-[12px] font-medium text-accent transition-colors hover:border-accent/40 hover:bg-accent-soft"
+                >
+                  {advancedCoreOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  {advancedCoreOpen ? '收起覆盖项' : '展开覆盖项'}
+                </button>
+              </div>
+            </div>
+
+            {advancedCoreOpen && (
+              <div className="animate-card-expand mt-4 border-t border-line pt-2">
+                <SettingRow
+                  title="核心偏好"
+                  hint="Smart 由选核引擎自动匹配最佳核心；固定核心会在不支持当前需求时提示报错"
+                >
+                  <Select
+                    value={settings.core_preference ?? 'smart'}
+                    onChange={(value) =>
+                      update({
+                        core_preference: value === 'smart' ? null : (value as CoreKind),
+                      })
+                    }
+                  >
+                    {CORES.map((core) => (
+                      <option key={core ?? 'smart'} value={core ?? 'smart'}>
+                        {core === null ? 'Smart（全自动推荐）' : CORE_LABEL[core]}
+                      </option>
+                    ))}
+                  </Select>
+                </SettingRow>
+                <SettingRow
+                  title="偏好原生 rule-set"
+                  hint="仅 sing-box 原生支持；开启后 Smart Engine 会优先调度 sing-box"
+                >
+                  <Toggle
+                    checked={settings.rule_set}
+                    onChange={(rule_set) => update({ rule_set })}
+                  />
+                </SettingRow>
+                <SettingRow
+                  title="启用策略代理组"
+                  hint="提供 select / url-test 自动测速与多组切换能力"
+                >
+                  <Toggle
+                    checked={settings.proxy_groups}
+                    onChange={(proxy_groups) => update({ proxy_groups })}
+                  />
+                </SettingRow>
+              </div>
+            )}
+          </Card>
         </div>
       )}
 
@@ -668,8 +866,48 @@ export function Settings() {
         <div key="rules" className="animate-page-enter space-y-4">
           <Card>
             <SectionTitle
-              title="自定义分流规则"
-              hint="按从上到下顺序匹配，失焦自动校验并保存"
+              title="一键场景规则预设"
+              hint="三核通用标准规则，100% 离线编译到 Mihomo / sing-box / Xray，无需额外下载"
+              action={<Badge tone="accent">三核统一生效</Badge>}
+            />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {UNIFIED_RULE_PRESETS.map((preset) => {
+                const active = isPresetActive(preset.rules)
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void toggleRulePreset(preset.label, preset.rules)}
+                    className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-all duration-150 ${
+                      active
+                        ? 'border-accent/50 bg-accent-soft/75'
+                        : 'border-line bg-panel-2/70 hover:border-line-strong hover:bg-panel-hover'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-medium text-fg">{preset.label}</div>
+                      <div className="mt-0.5 text-[11.5px] text-faint">{preset.desc}</div>
+                    </div>
+                    <span
+                      className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                        active
+                          ? 'border-accent bg-accent text-white'
+                          : 'border-line bg-panel text-transparent'
+                      }`}
+                    >
+                      <Check size={12} strokeWidth={2.6} />
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </Card>
+
+          <Card>
+            <SectionTitle
+              title="统一自定义分流规则"
+              hint="按从上到下顺序匹配，失焦自动校验并保存；一次编写，同时适配三个核心"
               action={<Badge tone="accent">最高优先级</Badge>}
             />
             <textarea
@@ -679,7 +917,7 @@ export function Settings() {
               spellCheck={false}
               rows={7}
               placeholder={
-                '# 一行一条，Clash 语法\nDOMAIN-SUFFIX,corp.internal,DIRECT\nDOMAIN-KEYWORD,telemetry,PROXY\nIP-CIDR,10.0.0.0/8,DIRECT'
+                '# 一行一条，三核通用标准语法\nDOMAIN-SUFFIX,corp.internal,DIRECT\nDOMAIN-KEYWORD,telemetry,PROXY\nIP-CIDR,10.0.0.0/8,DIRECT'
               }
               className="w-full resize-y rounded-xl border border-line bg-panel-2 px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed text-fg outline-none placeholder:text-faint focus:border-accent"
             />
@@ -695,27 +933,50 @@ export function Settings() {
           </Card>
 
           <Card>
-            <SectionTitle
-              title="远程规则集订阅"
-              hint="格式为「目标,类型,URL」；.mrs/.yaml 对 Mihomo 生效，.srs 对 sing-box 生效"
-            />
-            <textarea
-              value={ruleSetsText}
-              onChange={(event) => setRuleSetsText(event.target.value)}
-              onBlur={() => void commitRuleSets()}
-              spellCheck={false}
-              rows={5}
-              placeholder={
-                '# 目标,类型,URL\nDIRECT,domain,https://example.com/rules/cn.mrs\nPROXY,ipcidr,https://example.com/rules/remote.srs'
-              }
-              className="w-full resize-y rounded-xl border border-line bg-panel-2 px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed text-fg outline-none placeholder:text-faint focus:border-accent"
-            />
-            {ruleSetsError ? (
-              <p className="mt-2 text-[12px] text-danger">{ruleSetsError}</p>
-            ) : (
-              <p className="mt-2 text-[12px] text-faint">
-                类型仅支持 domain / ipcidr / classical；Xray 不支持规则集订阅。
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[14.5px] font-semibold text-fg">
+                    高级：远程二进制规则集订阅
+                  </span>
+                  <Badge tone="neutral">可选</Badge>
+                </div>
+                <p className="mt-0.5 text-[12px] text-faint">
+                  普通用户使用上方统一预设即可；仅需导入外部 .mrs / .yaml（Mihomo）或 .srs（sing-box）时展开
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRemoteRuleSets(!remoteRuleSetsOpen)}
+                className="inline-flex items-center gap-1 rounded-lg border border-line bg-panel-2 px-3 py-1.5 text-[12px] font-medium text-accent transition-colors hover:border-accent/40 hover:bg-accent-soft"
+              >
+                {remoteRuleSetsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                {remoteRuleSetsOpen ? '收起规则集订阅' : '展开规则集订阅'}
+              </button>
+            </div>
+
+            {remoteRuleSetsOpen && (
+              <div className="animate-card-expand mt-4 border-t border-line pt-4">
+                <textarea
+                  value={ruleSetsText}
+                  onChange={(event) => setRuleSetsText(event.target.value)}
+                  onBlur={() => void commitRuleSets()}
+                  spellCheck={false}
+                  rows={5}
+                  placeholder={
+                    '# 目标,类型,URL\nDIRECT,domain,https://example.com/rules/cn.mrs\nPROXY,ipcidr,https://example.com/rules/remote.srs'
+                  }
+                  className="w-full resize-y rounded-xl border border-line bg-panel-2 px-3.5 py-2.5 font-mono text-[12.5px] leading-relaxed text-fg outline-none placeholder:text-faint focus:border-accent"
+                />
+                {ruleSetsError ? (
+                  <p className="mt-2 text-[12px] text-danger">{ruleSetsError}</p>
+                ) : (
+                  <p className="mt-2 text-[12px] text-faint">
+                    格式为「目标,类型,URL」，类型支持 domain / ipcidr / classical；Xray
+                    不支持远程二进制规则集。
+                  </p>
+                )}
+              </div>
             )}
           </Card>
         </div>
