@@ -4,7 +4,7 @@
   Part of TriProxy. See LICENSE and ADDITIONAL-TERMS.md.
 -->
 
-## 本次更新
+## 本次更新（v0.2.12-rc.5）
 
 - **修复 FakeIP 缓存与 DNS 残留**：为 `sing-box` 持久启用 `experimental.cache_file`（`cache.db` / `store_fakeip` / `store_rdrc`），为 `mihomo` 启用 `profile.store-fake-ip`，并在 TUN 启停与切换时刷新系统 DNS 缓存，消除 `missing fakeip record` 报错。
 - **修复 Linux 窗口尺寸与托盘行为**：Root 提权下通过 `--tray-helper` 稳定驻留托盘；修复 GTK/Wayland 下窗口自膨胀与最大化双击还原尺寸异常，统一锁定 16:10 等比例缩放。
