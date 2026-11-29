@@ -4,9 +4,19 @@
   Part of TriProxy. See LICENSE and ADDITIONAL-TERMS.md.
 -->
 
-## 本次更新（v0.2.11）
+## 本次更新（v0.2.12-rc.4）
 
-**这一版围绕离线零阻塞冷启动、Linux Root 提权与 TUN 全局接管、订阅策略组与 FlClash 交互对齐以及前端性能进行了全面升级。**
+**本预发布版本重点修复 Linux WebView 内存虚高与窗口双击还原问题，新增 KDE Plasma 系统代理支持，完成三核配置归一化体验升级，并同步修正已知限制说明。**
+
+### 关键修复与架构升级
+
+- **修复 Linux WebView 子进程内存显示异常（GB 级虚高）**：`sysinfo` 在 Linux 默认枚举内核线程（`/proc/<pid>/task/<tid>`），导致主进程与 WebKit 子进程的线程重复累加整进程 RSS；现已在内存采集路径启用 `.without_tasks()` 并过滤线程条目，仅统计真实进程树 RSS
+- **修复 Linux 窗口双击最大化后无法双击还原**：最大化/全屏期间临时解除 GTK `GDK_HINT_ASPECT` 约束，并在还原时恢复最大化前的逻辑尺寸后再重新锁定 `16:10` 比例，解决 GNOME Wayland 下二次双击窗口卡在最大尺寸的问题
+- **彻底解决退出清理、系统代理共存与托盘驻留（rc.1–rc.3）**：退出与 `SIGINT`/`SIGTERM` 时自动停核、还原系统代理、销毁 `triproxy` TUN 网卡并复位 TUN 开关；系统代理与 TUN 可独立开启互不关闭；Linux Root 提权下通过原桌面用户 `--tray-helper` 正常驻留托盘；修复 GTK/CSD 窗口自膨胀问题
+- **新增 Linux KDE Plasma 系统代理支持**：补全 `kreadconfig6/5` + `kwriteconfig6/5` 与 KIO D-Bus 重载通知，并在 Root 提权场景通过 `runuser` 桥接原桌面会话
+- **三核配置体验归一化与界面重构**：设置页重构为 5 大模块并将「内核与 DNS」升级为「路由与 DNS」，多核心手动覆盖项与远程二进制规则集收敛至折叠抽屉；新增 6 组三核通用离线一键场景分流预设；仪表盘底层核心卡片支持按需折叠；真实延迟（含 Xray 与统一保活测速）与 TCP 测速（修复 FakeIP/0ms 误判）全面改进
+
+### 此前核心能力（v0.2.11 起）
 
 ### TUN 全局路由、离线分流与内核兼容
 
