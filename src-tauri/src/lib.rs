@@ -658,25 +658,29 @@ fn install_linux_window_geometry(window: &tauri::WebviewWindow) {
         return;
     };
 
+    gtk_win.set_default_size(DEFAULT_LOGICAL_WIDTH, DEFAULT_LOGICAL_HEIGHT);
     set_linux_geometry_hints(&gtk_win, true);
 
     let saved_normal_size = Rc::new(Cell::new((DEFAULT_LOGICAL_WIDTH, DEFAULT_LOGICAL_HEIGHT)));
     let was_maximized = Rc::new(Cell::new(false));
+    let in_transition = Rc::new(Cell::new(false));
 
     let saved_for_cfg = saved_normal_size.clone();
     let was_max_for_cfg = was_maximized.clone();
+    let in_transition_for_cfg = in_transition.clone();
     gtk_win.connect_configure_event(move |win, _event| {
-        if !was_max_for_cfg.get() && !win.is_maximized() {
+        if !was_max_for_cfg.get() && !win.is_maximized() && !in_transition_for_cfg.get() {
             let (w, h) = win.size();
-            if w >= MIN_LOGICAL_WIDTH as i32 && h >= MIN_LOGICAL_HEIGHT as i32 {
-                // Do not overwrite the normal window size with an almost-maximized
-                // geometry emitted mid-transition on Wayland/X11.
-                let near_full_workarea = win
+            let ratio_ok = h > 0 && (((w as f64) / (h as f64)) - WINDOW_ASPECT_RATIO).abs() <= 0.08;
+            if w >= MIN_LOGICAL_WIDTH as i32 && h >= MIN_LOGICAL_HEIGHT as i32 && ratio_ok {
+                // GNOME Wayland workarea excludes panels imperfectly relative to CSD
+                // chrome, so leave generous headroom to avoid storing maximized bounds.
+                let fits_comfortably = win
                     .window()
                     .and_then(|gdk_w| gdk_w.display().monitor_at_window(&gdk_w))
                     .map(|monitor| monitor.workarea())
-                    .is_some_and(|wa| w >= wa.width() - 24 && h >= wa.height() - 24);
-                if !near_full_workarea {
+                    .map_or(true, |wa| w < wa.width() - 96 && h < wa.height() - 120);
+                if fits_comfortably {
                     saved_for_cfg.set((w, h));
                 }
             }
@@ -686,6 +690,7 @@ fn install_linux_window_geometry(window: &tauri::WebviewWindow) {
 
     let saved_for_state = saved_normal_size;
     let was_max_for_state = was_maximized;
+    let in_transition_for_state = in_transition;
     gtk_win.connect_window_state_event(move |win, event| {
         let state = event.new_window_state();
         let is_max = state.contains(gdk::WindowState::MAXIMIZED)
@@ -695,16 +700,45 @@ fn install_linux_window_geometry(window: &tauri::WebviewWindow) {
         if is_max && !prev_max {
             // Release GDK_HINT_ASPECT while maximized/fullscreen so GTK3/Mutter
             // unmaximizes cleanly back to the pre-maximize size on double-click.
+            in_transition_for_state.set(true);
             set_linux_geometry_hints(win, false);
+            let transition_done = in_transition_for_state.clone();
+            glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                transition_done.set(false);
+            });
         } else if !is_max && prev_max {
-            let (w, h) = saved_for_state.get();
+            in_transition_for_state.set(true);
+            let (raw_w, raw_h) = saved_for_state.get();
+            let (w, h) = if raw_w >= MIN_LOGICAL_WIDTH as i32 && raw_h >= MIN_LOGICAL_HEIGHT as i32
+            {
+                (raw_w, raw_h)
+            } else {
+                (DEFAULT_LOGICAL_WIDTH, DEFAULT_LOGICAL_HEIGHT)
+            };
+
             set_linux_geometry_hints(win, false);
+            win.set_default_size(w, h);
             win.resize(w, h);
-            let win_clone = win.clone();
-            glib::idle_add_local_once(move || {
-                if !win_clone.is_maximized() {
-                    win_clone.resize(w, h);
-                    set_linux_geometry_hints(&win_clone, true);
+
+            let win_mid = win.clone();
+            glib::timeout_add_local_once(Duration::from_millis(80), move || {
+                if !win_mid.is_maximized() {
+                    win_mid.set_default_size(w, h);
+                    win_mid.resize(w, h);
+                }
+            });
+
+            let win_end = win.clone();
+            let transition_done = in_transition_for_state.clone();
+            glib::timeout_add_local_once(Duration::from_millis(240), move || {
+                transition_done.set(false);
+                if !win_end.is_maximized() {
+                    let (cw, ch) = win_end.size();
+                    if cw > w + 16 || ch > h + 16 {
+                        win_end.set_default_size(w, h);
+                        win_end.resize(w, h);
+                    }
+                    set_linux_geometry_hints(&win_end, true);
                 }
             });
         }

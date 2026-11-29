@@ -316,10 +316,12 @@ impl ConfigCompiler for SingBoxCompiler {
         let mut experimental = json!({
             "clash_api": clash_api
         });
-        if !declared.is_empty() || dns_mode == DnsMode::FakeIp {
+        if !declared.is_empty() || dns_mode != DnsMode::Off {
             experimental["cache_file"] = json!({
                 "enabled": true,
+                "path": "cache.db",
                 "store_fakeip": true,
+                "store_rdrc": true,
             });
         }
 
@@ -1093,7 +1095,9 @@ mod tests {
         let tun_doc: Value = serde_json::from_str(&tun_compiled.text).unwrap();
         assert_eq!(tun_doc["route"]["auto_detect_interface"], true);
         assert_eq!(tun_doc["experimental"]["cache_file"]["enabled"], true);
+        assert_eq!(tun_doc["experimental"]["cache_file"]["path"], "cache.db");
         assert_eq!(tun_doc["experimental"]["cache_file"]["store_fakeip"], true);
+        assert_eq!(tun_doc["experimental"]["cache_file"]["store_rdrc"], true);
         assert_eq!(tun_doc["dns"]["servers"][1]["type"], "https");
         assert_eq!(tun_doc["dns"]["servers"][1]["server"], "1.12.12.12");
         assert_eq!(

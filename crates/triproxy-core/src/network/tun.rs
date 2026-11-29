@@ -248,6 +248,43 @@ pub fn ensure_tun_device() -> Result<()> {
     Ok(())
 }
 
+/// Flush the OS DNS resolver cache so stale FakeIP mappings (`198.18.0.x`)
+/// from a previous core or TUN session do not linger in `systemd-resolved` or
+/// platform caches. Best-effort and non-fatal.
+pub fn flush_os_dns_cache() {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(resolvectl) =
+            find_linux_tool("resolvectl", &["/usr/bin/resolvectl", "/bin/resolvectl"])
+        {
+            let _ = std::process::Command::new(resolvectl)
+                .arg("flush-caches")
+                .output();
+            return;
+        }
+        if let Some(systemd_resolve) = find_linux_tool(
+            "systemd-resolve",
+            &["/usr/bin/systemd-resolve", "/bin/systemd-resolve"],
+        ) {
+            let _ = std::process::Command::new(systemd_resolve)
+                .arg("--flush-caches")
+                .output();
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = crate::process::hidden_command("ipconfig")
+            .arg("/flushdns")
+            .output();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("dscacheutil")
+            .arg("-flushcache")
+            .output();
+    }
+}
+
 /// Remove a leftover `triproxy` TUN interface on Linux after a core exits.
 /// Safe no-op if the interface does not exist or the process lacks root privilege.
 pub fn cleanup_tun_interface() {
@@ -268,6 +305,7 @@ pub fn cleanup_tun_interface() {
         let _ = std::process::Command::new(ip_bin)
             .args(["link", "delete", INTERFACE_NAME])
             .output();
+        flush_os_dns_cache();
     }
 }
 /// to the given core binaries (`setcap cap_net_admin,cap_net_bind_service,cap_net_raw=+ep`
