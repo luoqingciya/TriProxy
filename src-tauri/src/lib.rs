@@ -42,6 +42,10 @@ pub(crate) static PRESERVE_TUN_ON_EXIT: AtomicBool = AtomicBool::new(false);
 const WINDOW_ASPECT_RATIO: f64 = 1200.0 / 750.0;
 const MIN_LOGICAL_WIDTH: f64 = 960.0;
 const MIN_LOGICAL_HEIGHT: f64 = 600.0;
+#[cfg(target_os = "linux")]
+const DEFAULT_LOGICAL_WIDTH: i32 = 1200;
+#[cfg(target_os = "linux")]
+const DEFAULT_LOGICAL_HEIGHT: i32 = 750;
 
 pub const PROFILES_CHANGED_EVENT: &str = "triproxy-profiles-changed";
 pub const TRAFFIC_EVENT: &str = "triproxy-traffic";
@@ -218,14 +222,19 @@ pub fn run() {
 
             #[cfg(target_os = "linux")]
             if let Some(main_win) = app.get_webview_window("main") {
-                apply_linux_aspect_ratio(&main_win);
+                install_linux_window_geometry(&main_win);
                 let delayed_handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     let dispatch_handle = delayed_handle.clone();
                     let _ = delayed_handle.run_on_main_thread(move || {
                         if let Some(win) = dispatch_handle.get_webview_window("main") {
-                            apply_linux_aspect_ratio(&win);
+                            use gtk::traits::GtkWindowExt;
+                            if let Ok(gtk_win) = win.gtk_window() {
+                                if !gtk_win.is_maximized() {
+                                    set_linux_geometry_hints(&gtk_win, true);
+                                }
+                            }
                         }
                     });
                 });
@@ -609,28 +618,98 @@ async fn wait_for_termination_signal() {
 }
 
 #[cfg(target_os = "linux")]
-fn apply_linux_aspect_ratio(window: &tauri::WebviewWindow) {
+fn set_linux_geometry_hints(gtk_win: &gtk::ApplicationWindow, keep_aspect: bool) {
     use gtk::gdk;
     use gtk::traits::GtkWindowExt;
 
-    if let Ok(gtk_win) = window.gtk_window() {
-        let geometry = gdk::Geometry::new(
-            MIN_LOGICAL_WIDTH as i32,
-            MIN_LOGICAL_HEIGHT as i32,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            WINDOW_ASPECT_RATIO,
-            WINDOW_ASPECT_RATIO,
-            gdk::Gravity::Center,
-        );
-        let mask = gdk::WindowHints::MIN_SIZE | gdk::WindowHints::ASPECT;
-        let none: Option<&gtk::Window> = None;
-        gtk_win.set_geometry_hints(none, Some(&geometry), mask);
-    }
+    let geometry = gdk::Geometry::new(
+        MIN_LOGICAL_WIDTH as i32,
+        MIN_LOGICAL_HEIGHT as i32,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        WINDOW_ASPECT_RATIO,
+        WINDOW_ASPECT_RATIO,
+        gdk::Gravity::Center,
+    );
+    let mask = if keep_aspect {
+        gdk::WindowHints::MIN_SIZE | gdk::WindowHints::ASPECT
+    } else {
+        gdk::WindowHints::MIN_SIZE
+    };
+    let none: Option<&gtk::Window> = None;
+    gtk_win.set_geometry_hints(none, Some(&geometry), mask);
+}
+
+#[cfg(target_os = "linux")]
+fn install_linux_window_geometry(window: &tauri::WebviewWindow) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gtk::gdk;
+    use gtk::gdk::prelude::MonitorExt;
+    use gtk::glib;
+    use gtk::traits::{GtkWindowExt, WidgetExt};
+
+    let Ok(gtk_win) = window.gtk_window() else {
+        return;
+    };
+
+    set_linux_geometry_hints(&gtk_win, true);
+
+    let saved_normal_size = Rc::new(Cell::new((DEFAULT_LOGICAL_WIDTH, DEFAULT_LOGICAL_HEIGHT)));
+    let was_maximized = Rc::new(Cell::new(false));
+
+    let saved_for_cfg = saved_normal_size.clone();
+    let was_max_for_cfg = was_maximized.clone();
+    gtk_win.connect_configure_event(move |win, _event| {
+        if !was_max_for_cfg.get() && !win.is_maximized() {
+            let (w, h) = win.size();
+            if w >= MIN_LOGICAL_WIDTH as i32 && h >= MIN_LOGICAL_HEIGHT as i32 {
+                // Do not overwrite the normal window size with an almost-maximized
+                // geometry emitted mid-transition on Wayland/X11.
+                let near_full_workarea = win
+                    .window()
+                    .and_then(|gdk_w| gdk_w.display().monitor_at_window(&gdk_w))
+                    .map(|monitor| monitor.workarea())
+                    .is_some_and(|wa| w >= wa.width() - 24 && h >= wa.height() - 24);
+                if !near_full_workarea {
+                    saved_for_cfg.set((w, h));
+                }
+            }
+        }
+        false
+    });
+
+    let saved_for_state = saved_normal_size;
+    let was_max_for_state = was_maximized;
+    gtk_win.connect_window_state_event(move |win, event| {
+        let state = event.new_window_state();
+        let is_max = state.contains(gdk::WindowState::MAXIMIZED)
+            || state.contains(gdk::WindowState::FULLSCREEN);
+        let prev_max = was_max_for_state.replace(is_max);
+
+        if is_max && !prev_max {
+            // Release GDK_HINT_ASPECT while maximized/fullscreen so GTK3/Mutter
+            // unmaximizes cleanly back to the pre-maximize size on double-click.
+            set_linux_geometry_hints(win, false);
+        } else if !is_max && prev_max {
+            let (w, h) = saved_for_state.get();
+            set_linux_geometry_hints(win, false);
+            win.resize(w, h);
+            let win_clone = win.clone();
+            glib::idle_add_local_once(move || {
+                if !win_clone.is_maximized() {
+                    win_clone.resize(w, h);
+                    set_linux_geometry_hints(&win_clone, true);
+                }
+            });
+        }
+        glib::Propagation::Proceed
+    });
 }
 
 #[cfg(not(target_os = "linux"))]

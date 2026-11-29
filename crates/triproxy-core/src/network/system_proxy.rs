@@ -260,7 +260,11 @@ fn platform_backend() -> Box<dyn ProxyBackend> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn platform_backend() -> Box<dyn ProxyBackend> {
-    Box::new(linux::LinuxProxyBackend)
+    if linux::prefer_kde_backend() {
+        Box::new(linux::KdeProxyBackend)
+    } else {
+        Box::new(linux::LinuxProxyBackend)
+    }
 }
 
 #[cfg(not(any(windows, unix)))]
@@ -479,6 +483,31 @@ pub(crate) fn format_gnome_ignore_hosts(bypass: &str) -> String {
     format!("[{}]", entries.join(", "))
 }
 
+/// Format a semicolon/comma-separated bypass list for KDE `kioslaverc`
+/// `NoProxyFor` (comma-separated patterns; `<local>` becomes `localhost,127.0.0.1`).
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+pub(crate) fn format_kde_no_proxy(bypass: &str) -> String {
+    let mut entries: Vec<String> = Vec::new();
+    for raw in bypass.split([';', ',']) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let candidates: &[&str] = if trimmed.eq_ignore_ascii_case("<local>") {
+            &["localhost", "127.0.0.1"]
+        } else {
+            &[trimmed]
+        };
+        for &item in candidates {
+            let entry = item.to_string();
+            if !entries.contains(&entry) {
+                entries.push(entry);
+            }
+        }
+    }
+    entries.join(",")
+}
+
 // ---------------------------------------------------------------------------
 // macOS: networksetup per network service
 // ---------------------------------------------------------------------------
@@ -650,7 +679,7 @@ mod macos {
 }
 
 // ---------------------------------------------------------------------------
-// Linux: GNOME settings
+// Linux: GNOME (gsettings) & KDE Plasma (kioslaverc)
 // ---------------------------------------------------------------------------
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -659,12 +688,14 @@ mod linux {
 
     use serde_json::{json, Value};
 
-    use super::{format_gnome_ignore_hosts, Error, ProxyBackend, Result};
+    use super::{format_gnome_ignore_hosts, format_kde_no_proxy, Error, ProxyBackend, Result};
 
     pub struct LinuxProxyBackend;
+    pub struct KdeProxyBackend;
 
     struct DesktopSession {
         username: String,
+        home_dir: Option<PathBuf>,
         dbus_address: Option<String>,
         xdg_runtime_dir: Option<String>,
     }
@@ -684,14 +715,16 @@ mod linux {
             .and_then(|v| v.parse::<u32>().ok())
             .filter(|&uid| uid != 0);
 
+        let passwd_info = uid_from_env.and_then(crate::paths::passwd_user_for_uid);
+
         let username = non_empty_var("TRIPROXY_ORIG_USER")
             .or_else(|| non_empty_var("SUDO_USER"))
             .filter(|user| user != "root")
-            .or_else(|| {
-                uid_from_env
-                    .and_then(crate::paths::passwd_user_for_uid)
-                    .map(|(name, _)| name)
-            })?;
+            .or_else(|| passwd_info.as_ref().map(|(name, _)| name.clone()))?;
+
+        let home_dir = non_empty_var("TRIPROXY_ORIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| passwd_info.as_ref().map(|(_, home)| home.clone()));
 
         let xdg_runtime_dir = non_empty_var("TRIPROXY_ORIG_XDG_RUNTIME_DIR")
             .or_else(|| {
@@ -717,12 +750,13 @@ mod linux {
 
         Some(DesktopSession {
             username,
+            home_dir,
             dbus_address,
             xdg_runtime_dir,
         })
     }
 
-    fn gsettings(args: &[&str]) -> Result<String> {
+    fn run_desktop_command(program: &str, args: &[&str]) -> Result<String> {
         let output = if let Some(session) = resolve_desktop_session() {
             let runuser = crate::paths::find_on_path("runuser").or_else(|| {
                 ["/usr/sbin/runuser", "/sbin/runuser"]
@@ -733,33 +767,43 @@ mod linux {
             if let Some(runuser_bin) = runuser {
                 let mut cmd = std::process::Command::new(runuser_bin);
                 cmd.args(["-u", &session.username, "--", "env"]);
+                if let Some(home) = &session.home_dir {
+                    cmd.arg(format!("HOME={}", home.display()));
+                }
                 if let Some(addr) = &session.dbus_address {
                     cmd.arg(format!("DBUS_SESSION_BUS_ADDRESS={addr}"));
                 }
                 if let Some(runtime) = &session.xdg_runtime_dir {
                     cmd.arg(format!("XDG_RUNTIME_DIR={runtime}"));
                 }
-                cmd.arg("gsettings").args(args);
+                cmd.arg(program).args(args);
                 cmd.output()
             } else {
-                let mut cmd = std::process::Command::new("gsettings");
+                let mut cmd = std::process::Command::new(program);
+                if let Some(home) = &session.home_dir {
+                    cmd.env("HOME", home);
+                }
                 if let Some(addr) = &session.dbus_address {
                     cmd.env("DBUS_SESSION_BUS_ADDRESS", addr);
                 }
                 cmd.args(args).output()
             }
         } else {
-            std::process::Command::new("gsettings").args(args).output()
+            std::process::Command::new(program).args(args).output()
         }
-        .map_err(|error| Error::Other(format!("gsettings failed: {error}")))?;
+        .map_err(|error| Error::Other(format!("{program} failed: {error}")))?;
 
         if !output.status.success() {
             return Err(Error::Other(format!(
-                "gsettings {args:?} failed: {}",
+                "{program} {args:?} failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    fn gsettings(args: &[&str]) -> Result<String> {
+        run_desktop_command("gsettings", args)
     }
 
     fn get(schema_key: &str) -> Result<String> {
@@ -831,6 +875,123 @@ mod linux {
                     set(key, value)?;
                 }
             }
+            Ok(())
+        }
+    }
+
+    fn kde_read_tool() -> Option<&'static str> {
+        ["kreadconfig6", "kreadconfig5"]
+            .into_iter()
+            .find(|tool| crate::paths::find_on_path(tool).is_some())
+    }
+
+    fn kde_write_tool() -> Option<&'static str> {
+        ["kwriteconfig6", "kwriteconfig5"]
+            .into_iter()
+            .find(|tool| crate::paths::find_on_path(tool).is_some())
+    }
+
+    const KDE_KEYS: [&str; 4] = ["ProxyType", "httpProxy", "httpsProxy", "NoProxyFor"];
+
+    fn kde_read(key: &str) -> Result<String> {
+        let tool = kde_read_tool()
+            .ok_or_else(|| Error::Other("kreadconfig6/kreadconfig5 not found".to_string()))?;
+        run_desktop_command(
+            tool,
+            &[
+                "--file",
+                "kioslaverc",
+                "--group",
+                "Proxy Settings",
+                "--key",
+                key,
+            ],
+        )
+    }
+
+    fn kde_write(key: &str, value: &str) -> Result<()> {
+        let tool = kde_write_tool()
+            .ok_or_else(|| Error::Other("kwriteconfig6/kwriteconfig5 not found".to_string()))?;
+        run_desktop_command(
+            tool,
+            &[
+                "--file",
+                "kioslaverc",
+                "--group",
+                "Proxy Settings",
+                "--key",
+                key,
+                value,
+            ],
+        )
+        .map(|_| ())
+    }
+
+    fn kde_notify_reparse() {
+        let _ = run_desktop_command(
+            "dbus-send",
+            &[
+                "--type=signal",
+                "/KIO/Scheduler",
+                "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+                "string:",
+            ],
+        );
+    }
+
+    pub fn prefer_kde_backend() -> bool {
+        if matches!(
+            crate::platform::desktop(),
+            Some(crate::platform::Desktop::Kde)
+        ) {
+            return KdeProxyBackend.supported();
+        }
+        !LinuxProxyBackend.supported() && KdeProxyBackend.supported()
+    }
+
+    impl ProxyBackend for KdeProxyBackend {
+        fn name(&self) -> &'static str {
+            "linux-kde"
+        }
+
+        fn supported(&self) -> bool {
+            kde_read_tool().is_some() && kde_write_tool().is_some()
+        }
+
+        fn capture(&self) -> Result<Value> {
+            let mut values = serde_json::Map::new();
+            for key in KDE_KEYS {
+                values.insert(key.to_string(), json!(kde_read(key)?));
+            }
+            Ok(Value::Object(values))
+        }
+
+        fn apply(&self, endpoint: &str, bypass: &str) -> Result<()> {
+            let proxy_url = format!("http://{endpoint}");
+            let no_proxy = format_kde_no_proxy(bypass);
+            kde_write("ProxyType", "1")?;
+            kde_write("httpProxy", &proxy_url)?;
+            kde_write("httpsProxy", &proxy_url)?;
+            kde_write("NoProxyFor", &no_proxy)?;
+            kde_notify_reparse();
+            Ok(())
+        }
+
+        fn restore(&self, snapshot: &Value) -> Result<()> {
+            let values = snapshot
+                .as_object()
+                .ok_or_else(|| Error::Other("malformed KDE proxy snapshot".to_string()))?;
+            for key in KDE_KEYS {
+                if let Some(value) = values.get(key).and_then(Value::as_str) {
+                    let effective = if key == "ProxyType" && value.is_empty() {
+                        "0"
+                    } else {
+                        value
+                    };
+                    kde_write(key, effective)?;
+                }
+            }
+            kde_notify_reparse();
             Ok(())
         }
     }
@@ -1024,7 +1185,7 @@ mod tests {
     }
 
     #[test]
-    fn formats_bypass_list_for_gnome_and_macos() {
+    fn formats_bypass_list_for_gnome_macos_and_kde() {
         let gnome = format_gnome_ignore_hosts(DEFAULT_BYPASS);
         assert!(gnome.contains("'localhost'"), "{gnome}");
         assert!(gnome.contains("'127.0.0.0/8'"), "{gnome}");
@@ -1034,6 +1195,9 @@ mod tests {
 
         let macos = parse_macos_bypass_domains("<local>;localhost;*.corp.internal");
         assert_eq!(macos, vec!["*.local", "localhost", "*.corp.internal"]);
+
+        let kde = format_kde_no_proxy("<local>;localhost;*.corp.internal; 192.168.* ");
+        assert_eq!(kde, "localhost,127.0.0.1,*.corp.internal,192.168.*");
     }
 
     #[test]

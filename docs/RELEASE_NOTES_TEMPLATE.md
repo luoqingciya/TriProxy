@@ -135,38 +135,20 @@ triproxy core install xray --file ./Xray-windows-64.zip
 
 ## 已知限制
 
-这些是刻意留在这一版之外的，不是遗漏：
+这些是当前版本已确认的边界，非遗漏：
 
-- **Xray 没有控制器 API**，因此「连接」「流量」「真实延迟」「运行时切换节点」在 Xray 下不可用；界面会说明原因
-- **Xray 不支持 Hysteria2 与 TUIC**，含这两类节点的配置无法用 Xray 运行，智能选核会自动避开
-- **Xray 没有代理组**，只能选单个节点，没有「自动选择」
-- **协议**：支持 VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC，
-  以及 SOCKS5 / HTTP 出站。仍缺 WireGuard、SSH、SSR、Snell、AnyTLS
-- **规则集只能按核心格式订阅**：`.mrs`/`.yaml` 归 Mihomo，`.srs` 归 sing-box，Xray 不支持；
-  一条 URL 喂不了两个核心，因为两种格式不通用
-- **流量曲线不落盘**：只有最近 3 分钟，关掉窗口就没了
-- **内存数字只在 Windows 上核对过**：三个平台都读 RSS，Linux 上确认过数字会随核心运行出现并变化，
-  但没有与 `ps` 逐项比对；「应用内存」不含 WebView 的渲染进程，任务管理器里看到的总和会更大
-- **下拉框的弹出列表在 Linux 上依赖引擎支持**：关闭状态的控件由我们自己绘制，任何平台都一致；
-  展开后的列表仍由 GTK 画，`color-scheme` 能让它变深——Ubuntu 26.10 上正常，其他发行版的
-  主题设置仍可能有差异
-- **节点管理**：能搜索、按协议过滤、点选切换、收藏并只看收藏，但没有分组和手动排序
-- **系统代理**：Windows 与 Linux（Ubuntu 26.10 Desktop，`gsettings`）实测可用；macOS 的
-  `networksetup` 路径按同一接口实现，未经真机验证。Linux 上只驱动 GNOME，KDE Plasma 会话里
-  `doctor` 会显示「不可用」
-- **托盘**：Windows 与 Linux（Ubuntu 26.10 Desktop）实测正常；macOS 走同一套 Tauri 接口，没有真机点验。
-  没有托盘环境时应用会退回「关闭即退出」的行为。Fedora Workstation 默认不带 AppIndicator 扩展，
-  开箱状态下托盘不可用，装扩展即可（`sudo dnf install gnome-shell-extension-appindicator`）
-- **Linux 的应用内自更新只对 AppImage 有效**：`.deb` / `.rpm` 装的那份用包管理器升级
-  （`sudo dnf upgrade tri-proxy` / `sudo apt install --only-upgrade tri-proxy`）
-- **Fedora 的 RPM 由 CI 构建并校验载荷与依赖，未在真机上装过**：Fedora 45 上核对了发行版与桌面
-  探测、TUN 设备检查、`gsettings` 代理写入与还原；完整构建由 CI 的 Fedora 任务覆盖（容器里
-  `cargo check` + `cargo test` + 桌面外壳编译）。如果 `dnf install` 失败，请反馈
-- **深链接只在 Windows 上验证过**：macOS 依赖打包后的 Info.plist，Linux 需要 `.desktop` 注册，均未真机点验
+- **Xray 没有 Clash 控制器 API**：已支持当前活动节点的**真实延迟**探测，但「实时连接列表」「实时流量流」「批量节点 URL-Test 测速」与「零重启运行时切换节点」仍仅限 Mihomo 与 sing-box；界面会说明原因
+- **Xray 不支持 Hysteria2 与 TUIC**：含这两类节点的配置无法用 Xray 运行，Smart Engine 会自动避开；Xray 也不支持远程二进制规则集与复杂多策略组
+- **协议**：支持 VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC，以及 SOCKS5 / HTTP 出站；仍缺 WireGuard、SSH、SSR、Snell、AnyTLS
+- **高级远程二进制规则集仍按内核格式区分**：通用分流规则与「设置 → 分流规则」内置的一键场景预设已完全三核统一；仅高级用户手动导入的远程规则集订阅因上游二进制格式差异，按 `.mrs`/`.yaml`（Mihomo）与 `.srs`（sing-box）区分
+- **流量曲线不落盘**：只有最近 3 分钟，关闭应用即清空
+- **节点管理**：支持策略组标签切换、搜索、协议过滤、延迟/名称/收藏排序、「隐藏超时」与网格/列表视图；暂不支持手动拖拽排序
+- **系统代理**：Windows 与 Linux（Ubuntu 22.04 / 26.10 GNOME `gsettings`）实测可用；Linux 下已同步支持 KDE Plasma（`kioslaverc` + KIO D-Bus 通知）与 Root 提权会话桥接，KDE 与 macOS `networksetup` 仍待真机点验
+- **托盘与窗口**：Windows 与 Linux（Ubuntu 22.04 / 26.10 Desktop，含 Root 提权自动拉起非特权托盘助手）实测正常；macOS 未真机点验。没有托盘环境时应用退回「关闭即退出」。Fedora Workstation 默认不带 AppIndicator 扩展，需自行安装 `gnome-shell-extension-appindicator`
+- **Linux 的应用内自更新只对 AppImage 有效**：`.deb` / `.rpm` 装的那份用包管理器升级（`sudo dnf upgrade tri-proxy` / `sudo apt install --only-upgrade tri-proxy`）
+- **Fedora 的 RPM 与 macOS 安装包仍未经真机实测**：由 CI 构建并校验载荷与依赖，如安装异常请反馈
+- **深链接只在 Windows 上真机验证过**：macOS 与 Linux 注册逻辑尚未逐环境真机点验
 - **开机自启在 Windows 上会弹一次 UAC**（应用清单要求管理员权限）；改用计划任务可以静默启动，尚未做
-- **macOS 的桌面安装包仍未经真机验证**：构建与产物内容由 CI 校验（确认核心已打包），但没有实际安装过。
-  Windows 与 Linux（`.deb` / AppImage，Ubuntu 26.10 Desktop）是实测的。macOS 如果装不上，请反馈，
-  不要当成「应该能用」
 
 ## 授权
 

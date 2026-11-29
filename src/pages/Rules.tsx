@@ -112,9 +112,9 @@ export function Rules() {
         description={
           data
             ? data.source === 'subscription'
-              ? `当前使用订阅自带规则（${data.profile_rules.length} 条）`
-              : `订阅未携带规则，使用软件内置分流规则（${data.profile_rules.length} 条）`
-            : '查看当前生效的自定义规则、订阅规则与内置分流规则'
+              ? `当前使用订阅自带规则（${data.profile_rules.length} 条），已按统一语义自动编译适配当前核心`
+              : `当前使用软件统一内置分流规则（${data.profile_rules.length} 条），Mihomo / sing-box / Xray 行为一致`
+            : '查看当前生效的统一自定义规则、订阅规则与内置分流规则'
         }
         actions={
           <>
@@ -154,7 +154,7 @@ export function Rules() {
             tone="neutral"
             label="远程规则集"
             value={`${data.rule_sets.length} 个`}
-            sublabel="Mihomo (.mrs) / sing-box (.srs)"
+            sublabel="常规分流已三核统一；远程包按格式匹配"
           />
           <StatCard
             icon={<GitBranch size={15} />}

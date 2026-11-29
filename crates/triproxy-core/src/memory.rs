@@ -67,12 +67,13 @@ pub fn resident_bytes_batch(pids: &[u32]) -> HashMap<u32, u64> {
     }
     let sys_pids: Vec<Pid> = pids.iter().copied().map(Pid::from_u32).collect();
     let mut system = SYSTEM.lock().unwrap_or_else(|e| e.into_inner());
-    // Refresh only memory for the requested PIDs instead of walking the full
-    // process table or sampling CPU/env.
+    // Refresh only memory for the requested PIDs without enumerating OS threads
+    // (`without_tasks()`): on Linux `sysinfo` defaults `tasks` to `true`, which
+    // exposes every kernel thread as a separate entry reporting full process RSS.
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&sys_pids),
         true,
-        ProcessRefreshKind::nothing().with_memory(),
+        ProcessRefreshKind::nothing().with_memory().without_tasks(),
     );
     let mut out = HashMap::with_capacity(pids.len());
     for &pid in pids {
@@ -87,10 +88,12 @@ pub fn resident_bytes_batch(pids: &[u32]) -> HashMap<u32, u64> {
 /// and any independent `extra_pids` (such as proxy cores) in a single pass.
 pub fn sample_memory_tree(root_pid: u32, extra_pids: &[u32]) -> MemorySample {
     let mut system = SYSTEM.lock().unwrap_or_else(|e| e.into_inner());
+    // Exclude Linux OS threads (`without_tasks()`) so descendant summation does
+    // not multiply full process RSS across every thread in the process tree.
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
-        ProcessRefreshKind::nothing().with_memory(),
+        ProcessRefreshKind::nothing().with_memory().without_tasks(),
     );
 
     let root = Pid::from_u32(root_pid);
@@ -109,6 +112,7 @@ pub fn sample_memory_tree(root_pid: u32, extra_pids: &[u32]) -> MemorySample {
     let entries: Vec<(u32, Option<u32>, u64)> = system
         .processes()
         .iter()
+        .filter(|(_, process)| process.thread_kind().is_none())
         .map(|(pid, process)| {
             (
                 pid.as_u32(),
@@ -181,7 +185,7 @@ pub fn process_name(pid: u32) -> Option<String> {
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[sys_pid]),
         true,
-        ProcessRefreshKind::nothing(),
+        ProcessRefreshKind::nothing().without_tasks(),
     );
     system
         .process(sys_pid)
@@ -222,6 +226,36 @@ mod tests {
         let sample = sample_memory_tree(std::process::id(), &[]);
         let bytes = sample.main_bytes.expect("current test process exists");
         assert!(bytes > 128 * 1024, "suspiciously small: {bytes} bytes");
+    }
+
+    #[test]
+    fn sample_memory_tree_does_not_multiply_by_threads() {
+        // Spawn background threads so `/proc/<pid>/task` has multiple TIDs on Linux.
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let rx_clone = rx.clone();
+            handles.push(std::thread::spawn(move || {
+                let _ = rx_clone.lock().ok().and_then(|g| g.recv().ok());
+            }));
+        }
+
+        let sample = sample_memory_tree(std::process::id(), &[]);
+        let main_bytes = sample.main_bytes.expect("current test process exists");
+        if let Some(descendant_bytes) = sample.webview_bytes {
+            // Even if the test harness spawns a subprocess, Linux kernel threads
+            // of the current process must never be counted as child processes.
+            assert!(
+                descendant_bytes < main_bytes.saturating_mul(2),
+                "descendant memory {descendant_bytes} looks multiplied vs main {main_bytes}"
+            );
+        }
+
+        drop(tx);
+        for handle in handles {
+            let _ = handle.join();
+        }
     }
 
     #[test]
