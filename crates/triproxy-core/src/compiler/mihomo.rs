@@ -138,6 +138,8 @@ impl ConfigCompiler for MihomoCompiler {
             .with("mode", Yaml::str(options.rules.clash_mode()))
             .with("log-level", Yaml::str(options.log_level.clone()))
             .with("ipv6", Yaml::bool(options.ipv6))
+            .with("unified-delay", Yaml::bool(true))
+            .with("tcp-concurrent", Yaml::bool(true))
             .with(
                 "external-controller",
                 Yaml::str(format!("127.0.0.1:{}", options.api_port)),
@@ -1149,6 +1151,8 @@ mod tests {
             .unwrap()
             .text;
         assert!(text.contains("\"secret\": \"s3cr3t\""), "{text}");
+        assert!(text.contains("\"unified-delay\": true"), "{text}");
+        assert!(text.contains("\"tcp-concurrent\": true"), "{text}");
         assert!(text.contains("\"nameserver-policy\":"), "{text}");
         assert!(text.contains("\"+.cn\": \"223.5.5.5\""), "{text}");
         assert!(text.contains("tls://8.8.8.8:853#PROXY"), "{text}");

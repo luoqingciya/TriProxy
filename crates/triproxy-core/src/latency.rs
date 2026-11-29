@@ -43,7 +43,7 @@ use crate::profile::Node;
 /// Enough to keep a hundred-node list from taking long, low enough that a
 /// subscription's servers do not see a burst that looks like an attack.
 const DEFAULT_CONCURRENCY: usize = 16;
-const PROXY_DELAY_CONCURRENCY: usize = 12;
+const PROXY_DELAY_CONCURRENCY: usize = 6;
 
 type DnsCache = Arc<
     tokio::sync::Mutex<HashMap<String, Arc<OnceCell<std::result::Result<Vec<IpAddr>, String>>>>>,
@@ -266,23 +266,95 @@ async fn tcp_latency_with_cache(
     connect_ips(&ips, port, deadline).await
 }
 
+fn is_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+async fn resolve_via_doh_json(server: &str, timeout: Duration) -> Vec<IpAddr> {
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(timeout.min(Duration::from_secs(3)))
+        .user_agent("TriProxy/1.0")
+        .build()
+    else {
+        return Vec::new();
+    };
+
+    for base in ["https://1.12.12.12/dns-query", "https://223.5.5.5/resolve"] {
+        let Ok(resp) = client
+            .get(base)
+            .header("Accept", "application/dns-json")
+            .query(&[("name", server), ("type", "A")])
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(json) = resp.json::<serde_json::Value>().await else {
+            continue;
+        };
+        let Some(answers) = json.get("Answer").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        let mut ips = Vec::new();
+        for ans in answers {
+            if ans.get("type").and_then(|t| t.as_u64()) != Some(1) {
+                continue;
+            }
+            if let Some(ip_str) = ans.get("data").and_then(|d| d.as_str()) {
+                if let Ok(ip) = ip_str.parse::<IpAddr>() {
+                    if !is_fake_ip(ip) && !ips.contains(&ip) {
+                        ips.push(ip);
+                    }
+                }
+            }
+        }
+        if !ips.is_empty() {
+            return ips;
+        }
+    }
+    Vec::new()
+}
+
 async fn resolve_host_ips(
     server: &str,
     timeout: Duration,
 ) -> std::result::Result<Vec<IpAddr>, String> {
-    let lookup = tokio::time::timeout(timeout, tokio::net::lookup_host((server, 0)))
-        .await
-        .map_err(|_| "DNS lookup timed out".to_string())?
-        .map_err(|error| format!("DNS lookup failed: {error}"))?;
-
     let mut ips = Vec::new();
-    for address in lookup {
-        if !ips.contains(&address.ip()) {
-            ips.push(address.ip());
+    let mut lookup_err: Option<String> = None;
+
+    match tokio::time::timeout(timeout, tokio::net::lookup_host((server, 0))).await {
+        Ok(Ok(lookup)) => {
+            for address in lookup {
+                let ip = address.ip();
+                if !is_fake_ip(ip) && !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+        }
+        Ok(Err(error)) => {
+            lookup_err = Some(format!("DNS lookup failed: {error}"));
+        }
+        Err(_) => {
+            lookup_err = Some("DNS lookup timed out".to_string());
         }
     }
+
     if ips.is_empty() {
-        return Err("no address for the node".to_string());
+        ips = resolve_via_doh_json(server, timeout).await;
+    }
+
+    if ips.is_empty() {
+        return Err(lookup_err.unwrap_or_else(|| "no address for the node".to_string()));
     }
     // Prefer IPv4: dual-stack nodes are common and a broken IPv6 route would
     // otherwise report a healthy IPv4 endpoint as unreachable.
@@ -306,7 +378,115 @@ async fn resolve_cached(cache: &DnsCache, server: &str, timeout: Duration) -> Re
     result.clone().map_err(Error::Other)
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_virtual_interface(iface: &str) -> bool {
+    let lower = iface.to_ascii_lowercase();
+    lower == "lo"
+        || [
+            "triproxy",
+            "mihomo",
+            "sing-box",
+            "tun",
+            "utun",
+            "wg",
+            "tailscale",
+            "docker",
+            "br-",
+            "veth",
+            "virbr",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_proc_net_route(text: &str) -> Option<String> {
+    let mut best: Option<(u32, String)> = None;
+    for line in text.lines().skip(1) {
+        let mut cols = line.split_whitespace();
+        let Some(iface) = cols.next() else {
+            continue;
+        };
+        let Some(dest) = cols.next() else {
+            continue;
+        };
+        let _gateway = cols.next();
+        let Some(flags_hex) = cols.next() else {
+            continue;
+        };
+        let _refcnt = cols.next();
+        let _use = cols.next();
+        let metric = cols.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+
+        if dest != "00000000" || is_virtual_interface(iface) {
+            continue;
+        }
+        let Ok(flags) = u32::from_str_radix(flags_hex, 16) else {
+            continue;
+        };
+        if (flags & 0x1) == 0 {
+            continue;
+        }
+        let replace = best
+            .as_ref()
+            .is_none_or(|(best_metric, _)| metric < *best_metric);
+        if replace {
+            best = Some((metric, iface.to_string()));
+        }
+    }
+    best.map(|(_, iface)| iface)
+}
+
+#[cfg(target_os = "linux")]
+fn default_physical_interface() -> Option<String> {
+    let text = std::fs::read_to_string("/proc/net/route").ok()?;
+    parse_proc_net_route(&text)
+}
+
+#[cfg(target_os = "linux")]
+fn bind_socket_to_device(socket: &tokio::net::TcpSocket, iface: &str) {
+    use std::ffi::CString;
+    use std::os::unix::io::AsRawFd;
+
+    const SOL_SOCKET: i32 = 1;
+    const SO_BINDTODEVICE: i32 = 25;
+
+    extern "C" {
+        fn setsockopt(
+            socket: i32,
+            level: i32,
+            name: i32,
+            value: *const std::ffi::c_void,
+            option_len: u32,
+        ) -> i32;
+    }
+
+    let Ok(c_iface) = CString::new(iface) else {
+        return;
+    };
+    let bytes = c_iface.as_bytes_with_nul();
+    // SAFETY: `socket.as_raw_fd()` is a live socket descriptor for the duration of
+    // this call, and `bytes` is a NUL-terminated buffer whose exact byte length is passed.
+    unsafe {
+        let _ = setsockopt(
+            socket.as_raw_fd(),
+            SOL_SOCKET,
+            SO_BINDTODEVICE,
+            bytes.as_ptr().cast(),
+            bytes.len() as u32,
+        );
+    }
+}
+
 async fn connect_ips(ips: &[IpAddr], port: u16, deadline: Instant) -> Result<u64> {
+    #[cfg(target_os = "linux")]
+    let physical_iface =
+        if !ips.iter().all(IpAddr::is_loopback) && crate::network::tun::is_elevated() {
+            default_physical_interface()
+        } else {
+            None
+        };
+
     let mut last_error = None;
     for &ip in ips {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -314,10 +494,26 @@ async fn connect_ips(ips: &[IpAddr], port: u16, deadline: Instant) -> Result<u64
             last_error.get_or_insert_with(|| "connect timed out".to_string());
             break;
         }
+        let socket = match ip {
+            IpAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
+            IpAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+        }
+        .map_err(|error| Error::Other(format!("socket init failed: {error}")))?;
+        #[cfg(target_os = "linux")]
+        if !ip.is_loopback() {
+            if let Some(ref iface) = physical_iface {
+                bind_socket_to_device(&socket, iface);
+            }
+        }
         let address = SocketAddr::new(ip, port);
         let connect_started = Instant::now();
-        match tokio::time::timeout(remaining, tokio::net::TcpStream::connect(address)).await {
-            Ok(Ok(_stream)) => return Ok(connect_started.elapsed().as_millis() as u64),
+        match tokio::time::timeout(remaining, socket.connect(address)).await {
+            Ok(Ok(_stream)) => {
+                let ms = ((connect_started.elapsed().as_micros() as u64).saturating_add(500)
+                    / 1000)
+                    .max(1);
+                return Ok(ms);
+            }
             Ok(Err(error)) => last_error = Some(format!("connect failed: {error}")),
             Err(_) => last_error = Some("connect timed out".to_string()),
         }
@@ -377,6 +573,30 @@ pub async fn measure_proxy_delay_streaming<F>(
 where
     F: Fn(&LatencySample) + Send + Sync + 'static,
 {
+    measure_proxy_delay_streaming_opts(
+        client,
+        nodes,
+        probe_url,
+        timeout_ms,
+        concurrency,
+        false,
+        on_sample,
+    )
+    .await
+}
+
+pub async fn measure_proxy_delay_streaming_opts<F>(
+    client: &crate::controller::ControllerClient,
+    nodes: &[Node],
+    probe_url: &str,
+    timeout_ms: u64,
+    concurrency: usize,
+    warm_retry: bool,
+    on_sample: F,
+) -> Vec<LatencySample>
+where
+    F: Fn(&LatencySample) + Send + Sync + 'static,
+{
     let permits = Arc::new(Semaphore::new(concurrency.max(1)));
     let probe_url = probe_url.to_string();
     let on_sample = Arc::new(on_sample);
@@ -390,13 +610,24 @@ where
         let on_sample = on_sample.clone();
         tasks.push(tokio::spawn(async move {
             let _permit = permits.acquire().await.ok();
-            let result = client.proxy_delay(&node.name, &probe_url, timeout_ms).await;
+            let mut result = client.proxy_delay(&node.name, &probe_url, timeout_ms).await;
+            if warm_retry {
+                if let Ok(first_ms) = result {
+                    if first_ms < timeout_ms / 2 {
+                        if let Ok(second_ms) =
+                            client.proxy_delay(&node.name, &probe_url, timeout_ms).await
+                        {
+                            result = Ok(first_ms.min(second_ms).max(1));
+                        }
+                    }
+                }
+            }
             let sample = LatencySample {
                 node_id: node.id.clone(),
                 name: node.name.clone(),
                 endpoint: node.endpoint(),
                 kind: LatencyKind::Http,
-                latency_ms: result.as_ref().ok().copied(),
+                latency_ms: result.as_ref().ok().copied().map(|ms| ms.max(1)),
                 error: result.err().map(|error| error.to_string()),
                 measured_at_ms: now_ms(),
             };
@@ -521,7 +752,7 @@ pub async fn active_delay(
     match client.proxy_delay(&node, probe_url, timeout_ms).await {
         Ok(latency_ms) => ActiveDelay {
             node: Some(node),
-            latency_ms: Some(latency_ms),
+            latency_ms: Some(latency_ms.max(1)),
             error: None,
         },
         Err(error) => ActiveDelay {
@@ -529,6 +760,64 @@ pub async fn active_delay(
             latency_ms: None,
             error: Some(error.to_string()),
         },
+    }
+}
+
+/// Measure active proxy delay over a kept-alive HTTP connection through `proxy_port`.
+///
+/// The first request warms the tunnel + remote keep-alive connection; the second
+/// reuses that connection so the reported number reflects steady-state round-trip
+/// latency (unified delay) rather than cold TCP+TLS setup.
+pub async fn active_delay_unified(
+    proxy_port: u16,
+    node_name: Option<String>,
+    probe_url: &str,
+    timeout_ms: u64,
+) -> ActiveDelay {
+    let proxy = match reqwest::Proxy::all(format!("http://127.0.0.1:{proxy_port}")) {
+        Ok(proxy) => proxy,
+        Err(error) => return ActiveDelay::unavailable(format!("代理地址无效：{error}")),
+    };
+    let client = match reqwest::Client::builder()
+        .proxy(proxy)
+        .pool_max_idle_per_host(1)
+        .timeout(Duration::from_millis(timeout_ms.max(1000)))
+        .user_agent("TriProxy/1.0")
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => return ActiveDelay::unavailable(format!("创建测速客户端失败：{error}")),
+    };
+
+    let started_1 = Instant::now();
+    let first = match client.get(probe_url).send().await {
+        Ok(resp) => {
+            let _ = resp.bytes().await;
+            ((started_1.elapsed().as_micros() as u64).saturating_add(500) / 1000).max(1)
+        }
+        Err(error) => {
+            return ActiveDelay {
+                node: node_name,
+                latency_ms: None,
+                error: Some(error.to_string()),
+            };
+        }
+    };
+
+    let started_2 = Instant::now();
+    let second = match client.get(probe_url).send().await {
+        Ok(resp) => {
+            let _ = resp.bytes().await;
+            Some(((started_2.elapsed().as_micros() as u64).saturating_add(500) / 1000).max(1))
+        }
+        Err(_) => None,
+    };
+
+    let measured = second.map_or(first, |t2| t2.min(first)).max(1);
+    ActiveDelay {
+        node: node_name,
+        latency_ms: Some(measured),
+        error: None,
     }
 }
 
@@ -565,7 +854,29 @@ mod tests {
         let latency = tcp_latency("127.0.0.1", port, Duration::from_secs(2))
             .await
             .expect("loopback should connect");
+        assert!(latency >= 1, "TCP latency must never be reported as 0ms");
         assert!(latency < 1000, "unexpected latency {latency}ms");
+    }
+
+    #[test]
+    fn detects_fake_ip_range() {
+        assert!(is_fake_ip("198.18.0.1".parse().unwrap()));
+        assert!(is_fake_ip("198.19.255.254".parse().unwrap()));
+        assert!(!is_fake_ip("198.20.0.1".parse().unwrap()));
+        assert!(!is_fake_ip("1.1.1.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn proc_net_route_skips_tun_and_picks_lowest_metric_physical_interface() {
+        let route_table = "\
+Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
+triproxy\t00000000\t00000000\t0003\t0\t0\t0\t00000000\t0\t0\t0
+docker0\t00000000\t010011AC\t0003\t0\t0\t5\t00000000\t0\t0\t0
+wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0
+ens33\t00000000\t017E10AC\t0003\t0\t0\t100\t00000000\t0\t0\t0
+eth0\t0001A8C0\t00000000\t0001\t0\t0\t50\t00FFFFFF\t0\t0\t0
+";
+        assert_eq!(parse_proc_net_route(route_table).as_deref(), Some("ens33"));
     }
 
     #[tokio::test]

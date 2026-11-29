@@ -35,6 +35,13 @@ use triproxy_core::{
 /// Guards the exit path: cleanup is asynchronous, so the app has to be held open
 /// once, then allowed through on the second exit request.
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+/// Set on Windows when exiting solely to trigger an elevated UAC relaunch for TUN,
+/// so `shutdown()` keeps `settings.tun = true` for the relaunched instance.
+pub(crate) static PRESERVE_TUN_ON_EXIT: AtomicBool = AtomicBool::new(false);
+
+const WINDOW_ASPECT_RATIO: f64 = 1200.0 / 750.0;
+const MIN_LOGICAL_WIDTH: f64 = 960.0;
+const MIN_LOGICAL_HEIGHT: f64 = 600.0;
 
 pub const PROFILES_CHANGED_EVENT: &str = "triproxy-profiles-changed";
 pub const TRAFFIC_EVENT: &str = "triproxy-traffic";
@@ -52,6 +59,8 @@ pub struct AppState {
     pub window_visible: tokio::sync::watch::Sender<bool>,
     pub traffic_wake: Arc<tokio::sync::Notify>,
     pub compiled_with_rules: AtomicBool,
+    pub last_window_size: std::sync::Mutex<Option<(u32, u32)>>,
+    pub enforcing_aspect: AtomicBool,
 }
 
 impl AppState {
@@ -91,6 +100,16 @@ impl AppState {
     pub fn notify_traffic(&self) {
         self.traffic_wake.notify_one();
     }
+}
+
+fn build_context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
+pub fn run_tray_helper() {
+    let mut context = build_context();
+    context.config_mut().app.windows.clear();
+    tray::run_helper_app(context);
 }
 
 pub fn run() {
@@ -140,6 +159,8 @@ pub fn run() {
             window_visible: window_visible_tx,
             traffic_wake: traffic_wake.clone(),
             compiled_with_rules: AtomicBool::new(false),
+            last_window_size: std::sync::Mutex::new(None),
+            enforcing_aspect: AtomicBool::new(false),
         })
         .setup(move |app| {
             use tauri::Manager;
@@ -231,6 +252,17 @@ pub fn run() {
                 {
                     let state = startup_handle.state::<AppState>();
                     state.set_cached_system_proxy(recovered_proxy);
+                    if !has_running {
+                        let mut current = state.cached_settings();
+                        if current.tun && !current.auto_connect {
+                            current.tun = false;
+                            let to_save = current.clone();
+                            let save_layout = startup_manager.layout().clone();
+                            let _ = tokio::task::spawn_blocking(move || to_save.save(&save_layout))
+                                .await;
+                            state.set_cached_settings(current);
+                        }
+                    }
                     state.notify_traffic();
                 }
 
@@ -291,6 +323,9 @@ pub fn run() {
                         .state::<AppState>()
                         .set_window_visible(true);
                 }
+                tauri::WindowEvent::Resized(size) => {
+                    enforce_window_aspect(window, *size);
+                }
                 _ => {}
             }
         })
@@ -338,7 +373,7 @@ pub fn run() {
             commands::effective_rules,
             commands::check_outbound_ip,
         ])
-        .build(tauri::generate_context!())
+        .build(build_context())
         .expect("error while running TriProxy")
         .run(|app, event| {
             // Cleanup is asynchronous, so the exit is held once and released
@@ -549,9 +584,83 @@ async fn wait_for_termination_signal() {
     }
 }
 
+struct AspectGuard<'a>(&'a AtomicBool);
+
+impl Drop for AspectGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn enforce_window_aspect(window: &tauri::Window, size: tauri::PhysicalSize<u32>) {
+    use tauri::Manager;
+
+    if size.width == 0 || size.height == 0 {
+        return;
+    }
+    if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+
+    let state = window.app_handle().state::<AppState>();
+    if state.enforcing_aspect.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _guard = AspectGuard(&state.enforcing_aspect);
+
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let min_w = (MIN_LOGICAL_WIDTH * scale).round() as u32;
+    let min_h = (MIN_LOGICAL_HEIGHT * scale).round() as u32;
+    let expected_h = ((size.width as f64) / WINDOW_ASPECT_RATIO).round() as u32;
+
+    if (size.height as i64 - expected_h as i64).abs() <= 2
+        && size.width >= min_w
+        && size.height >= min_h
+    {
+        if let Ok(mut guard) = state.last_window_size.lock() {
+            *guard = Some((size.width, size.height));
+        }
+        return;
+    }
+
+    let prev = state.last_window_size.lock().ok().and_then(|guard| *guard);
+    let width_driven = match prev {
+        None => true,
+        Some((pw, ph)) => size.width.abs_diff(pw) >= size.height.abs_diff(ph),
+    };
+
+    let (mut next_w, mut next_h) = if width_driven {
+        let w = size.width.max(min_w);
+        let h = ((w as f64) / WINDOW_ASPECT_RATIO).round() as u32;
+        (w, h)
+    } else {
+        let h = size.height.max(min_h);
+        let w = ((h as f64) * WINDOW_ASPECT_RATIO).round() as u32;
+        (w, h)
+    };
+
+    if next_w < min_w {
+        next_w = min_w;
+        next_h = ((next_w as f64) / WINDOW_ASPECT_RATIO).round() as u32;
+    }
+    if next_h < min_h {
+        next_h = min_h;
+        next_w = ((next_h as f64) * WINDOW_ASPECT_RATIO).round() as u32;
+    }
+
+    if let Ok(mut guard) = state.last_window_size.lock() {
+        *guard = Some((next_w, next_h));
+    }
+    if next_w != size.width || next_h != size.height {
+        let _ = window.set_size(tauri::PhysicalSize::new(next_w, next_h));
+    }
+}
+
 /// Stop every core, restore the system proxy, and clean up the TUN interface before exit.
 async fn shutdown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Manager;
+
+    tray::shutdown_helper();
 
     let state = app.state::<AppState>();
     let manager = state.manager.clone();
@@ -574,6 +683,17 @@ async fn shutdown<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 
     let _ = tokio::task::spawn_blocking(triproxy_core::cleanup_tun_interface).await;
+
+    if !PRESERVE_TUN_ON_EXIT.load(Ordering::SeqCst) {
+        let mut settings = state.cached_settings();
+        if settings.tun {
+            settings.tun = false;
+            let to_save = settings.clone();
+            let save_layout = manager.layout().clone();
+            let _ = tokio::task::spawn_blocking(move || to_save.save(&save_layout)).await;
+            state.set_cached_settings(settings);
+        }
+    }
 }
 fn init_tracing() {
     use tracing_subscriber::EnvFilter;

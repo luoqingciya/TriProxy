@@ -33,16 +33,6 @@ const LEVEL_STYLE: Record<LogEntry['level'], string> = {
   debug: 'text-faint',
 }
 
-/**
- * Per-connection chatter.
- *
- * sing-box logs one INFO line for every accepted inbound connection and xray
- * does the same for `accepted tcp:`/`accepted udp:`. With the local health probe
- * and any app behind the system proxy, that is a line every couple of seconds —
- * it drowns out everything the user actually wants to read. The live connection
- * list on the Connections page already covers this data, so these lines are
- * hidden by default and can be revealed with one click.
- */
 const CHATTER = /inbound connection from|accepted (?:tcp|udp):/i
 
 export function Logs() {
@@ -164,75 +154,86 @@ export function Logs() {
   }
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="mx-auto flex h-full w-full max-w-[1480px] flex-col gap-4">
       <PageHeader
         title="日志"
         description="核心进程的实时输出（上滑可暂停自动滚动）"
         actions={
           <>
-            <div className="relative w-[190px]">
-              <Search
-                size={13}
-                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-faint"
-              />
-              <input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape' && query) setQuery('')
-                }}
-                placeholder="筛选关键字"
-                className="w-full rounded-lg border border-line bg-panel py-1.5 pr-7 pl-8 text-[12.5px] text-fg outline-none placeholder:text-faint focus:border-line-strong"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery('')}
-                  aria-label="清空搜索"
-                  className="absolute top-1/2 right-2 -translate-y-1/2 text-faint hover:text-fg"
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-1 rounded-lg border border-line bg-panel p-1">
-              {LEVELS.map((entry) => (
-                <button
-                  key={entry}
-                  onClick={() => setLevel(entry)}
-                  className={`rounded-md px-2 py-1 text-[12px] transition-colors ${
-                    level === entry ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg'
-                  }`}
-                >
-                  {entry === 'all' ? '全部' : entry}
-                </button>
-              ))}
-            </div>
-            <Button onClick={() => setShowChatter((value) => !value)}>
-              {showChatter ? '连接日志：显示中' : `连接日志：已隐藏 ${chatterCount} 条`}
-            </Button>
-            <Button onClick={() => setFollow((value) => !value)}>
-              {follow ? '自动滚动：开' : '自动滚动：关'}
-            </Button>
             <Button
               onClick={() => void copyLogs()}
               disabled={visible.length === 0}
               title="复制当前可见日志"
-              className="px-2.5"
             >
               <Copy size={14} />
+              复制
             </Button>
             <Button
               onClick={clearLogs}
               disabled={visible.length === 0}
               title="清屏（仅隐藏当前已显示的日志）"
-              className="px-2.5"
             >
               <Trash2 size={14} />
+              清屏
             </Button>
           </>
         }
       />
+
+      <Card className="p-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[180px] flex-1">
+            <Search
+              size={13}
+              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint"
+            />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && query) setQuery('')
+              }}
+              placeholder="筛选关键字或核心名称"
+              className="w-full rounded-xl border border-line bg-panel-2 py-1.5 pr-8 pl-8 text-[12.5px] text-fg outline-none placeholder:text-faint focus:border-accent"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="清空搜索"
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 text-faint hover:text-fg"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1 rounded-xl border border-line bg-panel-2 p-1">
+            {LEVELS.map((entry) => (
+              <button
+                key={entry}
+                onClick={() => setLevel(entry)}
+                className={`rounded-lg px-2.5 py-1 text-[12px] transition-colors ${
+                  level === entry ? 'bg-accent-soft text-accent' : 'text-muted hover:text-fg'
+                }`}
+              >
+                {entry === 'all' ? '全部' : entry}
+              </button>
+            ))}
+          </div>
+          <Button
+            onClick={() => setShowChatter((value) => !value)}
+            className="py-1.5 text-[12px]"
+          >
+            {showChatter ? '连接日志：显示中' : `连接日志：已折叠 ${chatterCount}`}
+          </Button>
+          <Button
+            onClick={() => setFollow((value) => !value)}
+            className="py-1.5 text-[12px]"
+          >
+            {follow ? '自动滚动：开' : '自动滚动：关'}
+          </Button>
+        </div>
+      </Card>
 
       <Card className="min-h-0 flex-1 overflow-hidden p-0">
         <div
@@ -243,7 +244,7 @@ export function Logs() {
           {visible.length === 0 ? (
             <Empty>
               {chatterCount > 0
-                ? `只有 ${chatterCount} 条连接日志，已折叠 — 点右上角可展开`
+                ? `只有 ${chatterCount} 条连接日志，已折叠 — 点上方按钮可展开`
                 : query.trim()
                   ? '没有匹配的日志'
                   : '暂无日志 — 启动核心后这里会实时刷新'}

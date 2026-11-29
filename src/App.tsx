@@ -210,17 +210,19 @@ export function App() {
       */}
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {page === 'logs' ? (
-          <div className="min-h-0 flex-1 px-7 py-6">
+          <div key={page} className="animate-page-enter min-h-0 flex-1 px-6 py-5 lg:px-8 lg:py-6">
             <Logs />
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto px-7 py-6">
-            {page === 'dashboard' && <Dashboard />}
-            {page === 'proxies' && <Proxies />}
-            {page === 'rules' && <Rules />}
-            {page === 'connections' && <Connections />}
-            {page === 'profiles' && <Profiles />}
-            {page === 'settings' && <Settings />}
+          <div className="flex-1 overflow-y-auto px-6 py-5 lg:px-8 lg:py-6">
+            <div key={page} className="animate-page-enter">
+              {page === 'dashboard' && <Dashboard />}
+              {page === 'proxies' && <Proxies />}
+              {page === 'rules' && <Rules />}
+              {page === 'connections' && <Connections />}
+              {page === 'profiles' && <Profiles />}
+              {page === 'settings' && <Settings />}
+            </div>
           </div>
         )}
       </main>
@@ -231,9 +233,10 @@ export function App() {
             <div
               onMouseEnter={() => setNoticePaused(true)}
               onMouseLeave={() => setNoticePaused(false)}
-              className="flex max-w-[420px] items-start gap-3 rounded-xl border border-line bg-panel px-4 py-3 shadow-lg"
+              className="animate-toast-enter flex max-w-[420px] items-start gap-3 rounded-2xl border border-line bg-panel px-4 py-3 shadow-card-hover"
             >
-              <p className="text-[12.5px] leading-relaxed text-muted">{notice}</p>
+              <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" />
+              <p className="text-[12.5px] leading-relaxed text-fg">{notice}</p>
               <button
                 onClick={clearNotice}
                 className="mt-0.5 shrink-0 text-faint hover:text-fg"
@@ -245,7 +248,8 @@ export function App() {
           )}
 
           {error && (
-            <div className="flex max-w-[420px] items-start gap-3 rounded-xl border border-danger/40 bg-panel px-4 py-3 shadow-lg">
+            <div className="animate-toast-enter flex max-w-[420px] items-start gap-3 rounded-2xl border border-danger/40 bg-panel px-4 py-3 shadow-card-hover">
+              <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-danger" />
               <p className="text-[12.5px] leading-relaxed text-fg">{error}</p>
               <button
                 onClick={clearError}

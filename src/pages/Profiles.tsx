@@ -60,10 +60,10 @@ export function Profiles() {
   }
 
   return (
-    <div>
+    <div className="mx-auto w-full max-w-[1480px] space-y-4">
       <PageHeader
         title="配置"
-        description="导入订阅或分享链接，切换时只需选择活动配置"
+        description="导入订阅 URL、Clash YAML 或分享链接列表，切换时自动应用并重编核心配置"
         actions={
           <Button variant="primary" onClick={() => setAdding((value) => !value)}>
             <Plus size={15} strokeWidth={2.2} />
@@ -73,7 +73,7 @@ export function Profiles() {
       />
 
       {adding && (
-        <Card className="mb-4">
+        <Card className="animate-card-expand">
           <div
             className="space-y-3"
             onKeyDown={(event) => {
@@ -89,7 +89,7 @@ export function Profiles() {
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 placeholder="例如 jp-sub（URL 订阅留空则自动用域名）"
-                className="w-full rounded-lg border border-line bg-panel-2 px-3 py-2 text-[13px] text-fg outline-none placeholder:text-faint focus:border-line-strong"
+                className="w-full rounded-xl border border-line bg-panel-2 px-3 py-2 text-[13px] text-fg outline-none placeholder:text-faint focus:border-accent"
               />
             </div>
             <div>
@@ -108,10 +108,11 @@ export function Profiles() {
                 rows={6}
                 spellCheck={false}
                 placeholder={'https://example.com/sub\n或 vless://...\ntrojan://...\nss://...'}
-                className="w-full resize-y rounded-lg border border-line bg-panel-2 px-3 py-2 font-mono text-[12px] leading-relaxed text-fg outline-none placeholder:text-faint focus:border-line-strong"
+                className="w-full resize-y rounded-xl border border-line bg-panel-2 px-3.5 py-2.5 font-mono text-[12px] leading-relaxed text-fg outline-none placeholder:text-faint focus:border-accent"
               />
               <p className="mt-1.5 text-[12px] text-faint">
-                支持订阅 URL、Shadowsocks / VMess / VLESS / Trojan / Hysteria2 / TUIC / SOCKS5 / HTTP。导入 Clash 订阅时会自动继承其规则，没有规则时使用内置分流规则；按 Ctrl/⌘+Enter 快速保存。
+                支持订阅 URL、Shadowsocks / VMess / VLESS / Trojan / Hysteria2 / TUIC / SOCKS5 /
+                HTTP。导入 Clash 订阅时自动继承规则；按 Ctrl/⌘+Enter 快速保存。
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -142,55 +143,60 @@ export function Profiles() {
           </Empty>
         </Card>
       ) : (
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
           {library.profiles.map((profile) => {
             const active = profile.id === library.active
             const refreshing = busyAction === `refresh:${profile.id}`
             return (
-              <Card key={profile.id} className={active ? 'ring-1 ring-accent/40' : ''}>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-[14px] font-medium text-fg">
-                        {profile.name}
-                      </span>
-                      {active && <Badge tone="accent">活动</Badge>}
-                      {profile.subscription && <Badge>订阅</Badge>}
-                    </div>
-                    <div className="mt-1 text-[12.5px] text-muted tabular">
-                      {profile.node_count} 个节点 ·{' '}
+              <Card key={profile.id} active={active} className="flex flex-col justify-between">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-[15px] font-semibold text-fg">
+                      {profile.name}
+                    </span>
+                    {active && <Badge tone="accent">活动中</Badge>}
+                    {profile.subscription && <Badge>订阅</Badge>}
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-2 text-[12px] text-muted tabular">
+                    <span className="rounded-lg bg-panel-2 px-2 py-0.5">
+                      {profile.node_count} 个节点
+                    </span>
+                    <span className="rounded-lg bg-panel-2 px-2 py-0.5">
                       {(profile.rule_count ?? 0) > 0
                         ? `${profile.rule_count} 条订阅规则`
-                        : '内置分流规则'}{' '}
-                      ·{' '}
+                        : '内置分流规则'}
+                    </span>
+                    <span className="rounded-lg bg-panel-2 px-2 py-0.5">
                       {profile.format === 'base64_subscription'
-                        ? 'base64 订阅'
+                        ? 'base64'
                         : profile.format === 'clash_yaml'
                           ? 'Clash YAML'
-                          : '链接列表'}
-                      {profile.subscription && (
-                        <> · 更新于 {formatRelativeTime(profile.subscription.last_fetch_ms)}</>
-                      )}
-                    </div>
-                    <div className="mt-1 truncate text-[12px] text-faint">
-                      {profile.source === 'pasted' ? '本地导入' : profile.source || '—'}
-                    </div>
-                    {profile.subscription?.last_error && (
-                      <div
-                        className="mt-1 truncate text-[11.5px] text-danger"
-                        title={profile.subscription.last_error}
-                      >
-                        上次刷新失败：{profile.subscription.last_error}
-                      </div>
-                    )}
+                          : 'URI 列表'}
+                    </span>
                   </div>
+                  {profile.subscription && (
+                    <div className="mt-2 text-[11.5px] text-faint">
+                      更新于 {formatRelativeTime(profile.subscription.last_fetch_ms)}
+                    </div>
+                  )}
+                  <div className="mt-1 truncate text-[12px] text-faint">
+                    {profile.source === 'pasted' ? '本地导入' : profile.source || '—'}
+                  </div>
+                  {profile.subscription?.last_error && (
+                    <div
+                      className="mt-1.5 truncate text-[11.5px] text-danger"
+                      title={profile.subscription.last_error}
+                    >
+                      上次刷新失败：{profile.subscription.last_error}
+                    </div>
+                  )}
                 </div>
 
-                <div className="mt-4 flex items-center gap-2">
+                <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line pt-3.5">
                   {active ? (
-                    <span className="inline-flex items-center gap-1.5 text-[12.5px] text-accent">
+                    <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-accent">
                       <Check size={14} strokeWidth={2.4} />
-                      当前使用
+                      当前使用中
                     </span>
                   ) : (
                     <Button onClick={() => useProfile(profile.id)}>设为活动</Button>

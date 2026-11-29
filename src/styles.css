@@ -28,38 +28,50 @@
      Without this, WebKitGTK draws a light popup under a dark page and the
      selected value becomes light-on-light. */
   color-scheme: light;
-  --bg: #f6f6f8;
+  --bg: #f4f5f8;
   --panel: #ffffff;
-  --panel-2: #fbfbfc;
-  --panel-hover: #f2f2f5;
-  --line: #e6e6ec;
-  --line-strong: #d4d4dd;
-  --fg: #16161a;
-  --muted: #6b6b78;
-  --faint: #9a9aa6;
-  --accent: #6c5ce7;
-  --accent-soft: #efedfd;
+  --panel-2: #f8f9fc;
+  --panel-hover: #eff1f6;
+  --line: #e4e6ef;
+  --line-strong: #cdd1df;
+  --fg: #14151a;
+  --muted: #5d6070;
+  --faint: #8e92a4;
+  --accent: #6355e8;
+  --accent-soft: #eeecfd;
   --success: #16a34a;
+  --success-soft: rgba(22, 163, 74, 0.11);
   --warn: #d97706;
+  --warn-soft: rgba(217, 119, 6, 0.11);
   --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.11);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 14px rgba(15, 23, 42, 0.03);
+  --shadow-card-hover: 0 4px 12px rgba(15, 23, 42, 0.07), 0 10px 26px rgba(15, 23, 42, 0.05);
+  --shadow-glow: 0 0 0 1px rgba(99, 85, 232, 0.2), 0 8px 24px rgba(99, 85, 232, 0.12);
 }
 
 .dark {
   color-scheme: dark;
-  --bg: #0a0a0c;
-  --panel: #121216;
-  --panel-2: #17171d;
-  --panel-hover: #1d1d24;
-  --line: #26262f;
-  --line-strong: #34343f;
-  --fg: #f2f2f6;
-  --muted: #9b9baa;
-  --faint: #6c6c7a;
-  --accent: #8b7cff;
-  --accent-soft: #1e1b33;
+  --bg: #09090d;
+  --panel: #121218;
+  --panel-2: #17171f;
+  --panel-hover: #1e1e28;
+  --line: #232430;
+  --line-strong: #323446;
+  --fg: #f3f4f8;
+  --muted: #9a9db0;
+  --faint: #686b7d;
+  --accent: #7c6cff;
+  --accent-soft: rgba(124, 108, 255, 0.15);
   --success: #22c55e;
+  --success-soft: rgba(34, 197, 94, 0.13);
   --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.13);
   --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.13);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 6px 20px rgba(0, 0, 0, 0.18);
+  --shadow-card-hover: 0 6px 18px rgba(0, 0, 0, 0.36), 0 12px 28px rgba(0, 0, 0, 0.24);
+  --shadow-glow: 0 0 0 1px rgba(124, 108, 255, 0.28), 0 10px 28px rgba(124, 108, 255, 0.14);
 }
 
 @theme inline {
@@ -75,8 +87,11 @@
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
   --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
   --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
   --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
 
   --radius-sm: 8px;
   --radius-md: 12px;
@@ -143,4 +158,69 @@ select:not(:disabled) {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.shadow-card {
+  box-shadow: var(--shadow-card);
+}
+
+.shadow-card-hover {
+  box-shadow: var(--shadow-card-hover);
+}
+
+.shadow-glow {
+  box-shadow: var(--shadow-glow);
+}
+
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes toast-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes card-expand {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-page-enter {
+  animation: page-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-toast-enter {
+  animation: toast-enter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-card-expand {
+  animation: card-expand 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-page-enter,
+  .animate-toast-enter,
+  .animate-card-expand {
+    animation: none !important;
+  }
 }

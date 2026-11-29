@@ -75,9 +75,9 @@ pub use core::{
 pub use error::{Error, Result};
 pub use health::CoreHealth;
 pub use latency::{
-    active_delay, check_outbound_ip, measure_nodes, measure_nodes_streaming, measure_proxy_delay,
-    measure_proxy_delay_streaming, tcp_latency, ActiveDelay, LatencyKind, LatencySample,
-    OutboundIpInfo, DEFAULT_PROBE_URL,
+    active_delay, active_delay_unified, check_outbound_ip, measure_nodes, measure_nodes_streaming,
+    measure_proxy_delay, measure_proxy_delay_streaming, measure_proxy_delay_streaming_opts,
+    tcp_latency, ActiveDelay, LatencyKind, LatencySample, OutboundIpInfo, DEFAULT_PROBE_URL,
 };
 pub use logging::{LogBuffer, LogLevel, LogLine, LogStream};
 pub use network::{

@@ -82,6 +82,7 @@ fn maybe_elevate_linux() {
 
     if let Ok(meta) = std::fs::metadata("/proc/self") {
         cmd.arg(format!("TRIPROXY_ORIG_UID={}", meta.uid()));
+        cmd.arg(format!("TRIPROXY_ORIG_GID={}", meta.gid()));
     }
 
     for key in [
@@ -90,6 +91,7 @@ fn maybe_elevate_linux() {
         "XAUTHORITY",
         "XDG_RUNTIME_DIR",
         "XDG_SESSION_TYPE",
+        "XDG_CURRENT_DESKTOP",
         "GDK_BACKEND",
         "QT_QPA_PLATFORM",
         "NO_AT_BRIDGE",
@@ -120,6 +122,11 @@ fn maybe_elevate_linux() {
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--tray-helper") {
+        triproxy_app::run_tray_helper();
+        return;
+    }
+
     #[cfg(target_os = "linux")]
     maybe_elevate_linux();
 

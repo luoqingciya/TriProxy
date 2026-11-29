@@ -508,13 +508,13 @@ export const useApp = create<AppState>((set, get) => ({
   setSystemProxy: async (enabled) => {
     try {
       const proxy = await api.setSystemProxy(enabled)
+      const currentSettings = get().settings
       set({
         proxy,
+        settings: currentSettings ? { ...currentSettings, system_proxy: enabled } : null,
         notice: enabled ? '系统代理已开启' : '系统代理已关闭',
         error: null,
       })
-      // Remember the choice so starting a core re-applies it.
-      await get().updateSettings({ system_proxy: enabled })
     } catch (error) {
       set({ error: describe(error) })
     }
@@ -528,7 +528,7 @@ export const useApp = create<AppState>((set, get) => ({
       const [settings, tunStatus, proxy, selection] = await Promise.all([
         api.settings().catch(() => (prevSettings ? { ...prevSettings, tun: enabled } : null)),
         api.tunStatus().catch(() => get().tunStatus),
-        api.systemProxyStatus().catch(() => (enabled ? null : get().proxy)),
+        api.systemProxyStatus().catch(() => get().proxy),
         api.previewSelection().catch(() => get().selection),
       ])
       set({

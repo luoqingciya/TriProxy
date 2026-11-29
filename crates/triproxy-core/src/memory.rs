@@ -32,12 +32,23 @@
 //! wrong offset would produce a plausible-looking wrong number — the worst
 //! possible failure for a statistic.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 static SYSTEM: LazyLock<Mutex<System>> = LazyLock::new(|| Mutex::new(System::new()));
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemorySample {
+    /// RSS of the main process (`root_pid`).
+    pub main_bytes: Option<u64>,
+    /// Sum of RSS of all descendant processes of `root_pid` (WebView/UI helpers),
+    /// excluding any PID in `extra_pids` and their subtrees.
+    pub webview_bytes: Option<u64>,
+    /// RSS for each requested PID in `extra_pids` (e.g. proxy cores).
+    pub extra_bytes: HashMap<u32, u64>,
+}
 
 /// Resident memory of `pid` in bytes, or `None` when the process is gone or the
 /// platform refused the query.
@@ -70,6 +81,97 @@ pub fn resident_bytes_batch(pids: &[u32]) -> HashMap<u32, u64> {
         }
     }
     out
+}
+
+/// Sample resident memory of `root_pid`, its WebView/helper descendant tree,
+/// and any independent `extra_pids` (such as proxy cores) in a single pass.
+pub fn sample_memory_tree(root_pid: u32, extra_pids: &[u32]) -> MemorySample {
+    let mut system = SYSTEM.lock().unwrap_or_else(|e| e.into_inner());
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_memory(),
+    );
+
+    let root = Pid::from_u32(root_pid);
+    let main_bytes = system.process(root).map(|process| process.memory());
+
+    let mut extra_bytes = HashMap::with_capacity(extra_pids.len());
+    let mut excluded = HashSet::with_capacity(extra_pids.len());
+    for &pid in extra_pids {
+        let sys_pid = Pid::from_u32(pid);
+        excluded.insert(sys_pid);
+        if let Some(process) = system.process(sys_pid) {
+            extra_bytes.insert(pid, process.memory());
+        }
+    }
+
+    let entries: Vec<(u32, Option<u32>, u64)> = system
+        .processes()
+        .iter()
+        .map(|(pid, process)| {
+            (
+                pid.as_u32(),
+                process.parent().map(Pid::as_u32),
+                process.memory(),
+            )
+        })
+        .collect();
+    drop(system);
+
+    let excluded_u32: HashSet<u32> = excluded.iter().map(|pid| pid.as_u32()).collect();
+    let webview_bytes = sum_descendant_memory(&entries, root_pid, &excluded_u32);
+
+    MemorySample {
+        main_bytes,
+        webview_bytes,
+        extra_bytes,
+    }
+}
+
+fn sum_descendant_memory(
+    entries: &[(u32, Option<u32>, u64)],
+    root_pid: u32,
+    excluded: &HashSet<u32>,
+) -> Option<u64> {
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut mem_by_pid: HashMap<u32, u64> = HashMap::with_capacity(entries.len());
+
+    for &(pid, parent, mem) in entries {
+        mem_by_pid.insert(pid, mem);
+        if let Some(parent_pid) = parent {
+            children.entry(parent_pid).or_default().push(pid);
+        }
+    }
+
+    let mut queue = VecDeque::new();
+    let mut visited = HashSet::new();
+    visited.insert(root_pid);
+    if let Some(direct) = children.get(&root_pid) {
+        for &child in direct {
+            if !excluded.contains(&child) && visited.insert(child) {
+                queue.push_back(child);
+            }
+        }
+    }
+
+    let mut sum = 0u64;
+    let mut descendant_count = 0usize;
+    while let Some(pid) = queue.pop_front() {
+        if let Some(&mem) = mem_by_pid.get(&pid) {
+            sum = sum.saturating_add(mem);
+            descendant_count += 1;
+        }
+        if let Some(next_children) = children.get(&pid) {
+            for &child in next_children {
+                if !excluded.contains(&child) && visited.insert(child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+    }
+
+    (descendant_count > 0).then_some(sum)
 }
 
 /// Process executable/name for `pid`, used to guard against PID reuse on adopt/kill.
@@ -113,5 +215,30 @@ mod tests {
         // contract that matters is `None`, not `Some(0)`: a zero would render
         // as a live process using no memory.
         assert_eq!(resident_bytes(u32::MAX), None);
+    }
+
+    #[test]
+    fn sample_memory_tree_reports_self_memory() {
+        let sample = sample_memory_tree(std::process::id(), &[]);
+        let bytes = sample.main_bytes.expect("current test process exists");
+        assert!(bytes > 128 * 1024, "suspiciously small: {bytes} bytes");
+    }
+
+    #[test]
+    fn descendant_sum_includes_webview_helpers_and_excludes_core_subtrees() {
+        let entries = vec![
+            (100, Some(1), 50_000_000),    // app main
+            (101, Some(100), 120_000_000), // WebKitWebProcess
+            (102, Some(101), 30_000_000),  // WebKitNetworkProcess grandchild
+            (200, Some(100), 80_000_000),  // managed proxy core (must be excluded)
+            (201, Some(200), 10_000_000),  // child of proxy core (must be excluded)
+            (999, Some(1), 40_000_000),    // unrelated system process
+        ];
+        let excluded = HashSet::from([200]);
+        assert_eq!(
+            sum_descendant_memory(&entries, 100, &excluded),
+            Some(150_000_000)
+        );
+        assert_eq!(sum_descendant_memory(&entries, 999, &excluded), None);
     }
 }
